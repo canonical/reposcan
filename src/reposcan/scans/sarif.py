@@ -37,6 +37,10 @@ SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 # SARIF severity levels from most to least severe; unlisted levels sort last.
 _LEVEL_RANK = {"error": 0, "warning": 1, "note": 2, "none": 3}
 
+# Run property recording how many findings were dropped at ingestion because they
+# carried an accepted SARIF suppression (e.g. semgrep's nosemgrep).
+_SUPPRESSED_PROPERTY = "reposcan:suppressed"
+
 
 @dataclass(frozen=True)
 class SarifResult:
@@ -206,6 +210,12 @@ class SarifRun:
     def rules(self) -> list[dict[str, Any]]:
         """The run's tool-driver rule objects (rule metadata), or an empty list."""
         return self.run.get("tool", {}).get("driver", {}).get("rules", [])
+
+    @property
+    def suppressed(self) -> int:
+        """How many findings were dropped at ingestion for carrying a suppression."""
+        value = self.run.get("properties", {}).get(_SUPPRESSED_PROPERTY, 0)
+        return value if isinstance(value, int) else 0
 
     def set_results(self, results: list[SarifResult]) -> None:
         """Replace the run's findings with `results`."""
@@ -383,6 +393,9 @@ def merge_runs(runs: Sequence[SarifRun]) -> SarifRun:
     if rules:
         driver["rules"] = rules
     merged: dict[str, Any] = {"tool": {"driver": driver}, "results": results}
+    suppressed = sum(run.suppressed for run in runs)
+    if suppressed:
+        merged.setdefault("properties", {})[_SUPPRESSED_PROPERTY] = suppressed
     return SarifRun(
         merged,
         [invocation for run in runs for invocation in run.tool_invocations],
@@ -393,11 +406,40 @@ def merge_runs(runs: Sequence[SarifRun]) -> SarifRun:
 
 
 def _normalize(document: dict[str, Any], scanner: str, target: str) -> None:
-    """Normalize every result in a raw SARIF document, in place (used by `parse`)."""
+    """Normalize every result in a raw SARIF document, in place (used by `parse`).
+
+    Findings that carry an accepted suppression are dropped here, at ingestion,
+    so they never reach the report, the database, or --fail-on; the run records
+    how many were dropped in its reposcan:suppressed property.
+    """
     for run in document.get("runs", []):
         rule_levels = _rule_levels(run)
+        kept: list[dict[str, Any]] = []
+        dropped = 0
         for result in run.get("results", []):
+            if _suppressed(result):
+                dropped += 1
+                continue
             _normalize_result(result, scanner, target, rule_levels)
+            kept.append(result)
+        run["results"] = kept
+        if dropped:
+            run.setdefault("properties", {})[_SUPPRESSED_PROPERTY] = dropped
+            logger.info("ignored %d suppressed finding(s) from %s", dropped, scanner)
+
+
+def _suppressed(result: dict[str, Any]) -> bool:
+    """Whether any suppression marks this finding as accepted, so it is ignored.
+
+    SARIF's suppression.status defaults to "accepted", so a bare semgrep
+    {"kind": "inSource"} is accepted; an explicit "underReview" is not.
+    """
+    for suppression in result.get("suppressions") or []:
+        if not isinstance(suppression, dict):
+            continue
+        if suppression.get("status", "accepted") == "accepted":
+            return True
+    return False
 
 
 def _normalize_result(

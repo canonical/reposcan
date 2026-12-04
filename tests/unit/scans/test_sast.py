@@ -72,3 +72,29 @@ def test_create_run_rejects_non_sarif_output() -> None:
         "semgrep", ExecResult(0, "not sarif output", ""), "/scan/acme"
     )
     assert isinstance(result, Failure)
+
+
+def test_create_run_drops_nosemgrep_suppressed_findings() -> None:
+    # A `# nosemgrep: rule-id` finding is still emitted by semgrep but annotated
+    # with suppressions: [{kind: inSource}]; it must not survive ingestion.
+    document = {
+        "runs": [
+            {
+                "results": [
+                    {
+                        "ruleId": "ignored",
+                        "level": "error",
+                        "suppressions": [{"kind": "inSource"}],
+                    },
+                    {"ruleId": "reported", "level": "error"},
+                ]
+            }
+        ],
+    }
+    run = SastScan().create_run(
+        "semgrep", ExecResult(0, json.dumps(document), ""), "/scan/acme"
+    )
+    assert not isinstance(run, Failure)
+    findings = run.results()
+    assert [f.rule_id for f in findings] == ["reported"]
+    assert run.suppressed == 1

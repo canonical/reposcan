@@ -177,6 +177,81 @@ def test_parse_returns_none_for_non_sarif_text() -> None:
     assert sarif.parse("not json", "semgrep", "/scan/repo") is None
 
 
+def _suppression_doc(suppressions: object) -> str:
+    return json.dumps(
+        {
+            "runs": [
+                {
+                    "results": [
+                        {
+                            "ruleId": "R",
+                            "level": "error",
+                            "locations": [
+                                {
+                                    "physicalLocation": {
+                                        "artifactLocation": {"uri": "/r/app.py"},
+                                        "region": {"startLine": 1},
+                                    }
+                                }
+                            ],
+                            "suppressions": suppressions,
+                        }
+                    ]
+                }
+            ]
+        }
+    )
+
+
+def test_parse_drops_accepted_suppressions_and_records_the_count() -> None:
+    doc = sarif.parse(_suppression_doc([{"kind": "inSource"}]), "semgrep", "/r")
+    assert doc is not None
+    (run,) = doc.runs()
+    assert run.results() == []  # accepted (default status) suppression is ignored
+    assert run.suppressed == 1
+
+
+def test_parse_keeps_under_review_suppressions() -> None:
+    doc = sarif.parse(
+        _suppression_doc([{"kind": "inSource", "status": "underReview"}]),
+        "semgrep",
+        "/r",
+    )
+    assert doc is not None
+    (run,) = doc.runs()
+    assert len(run.results()) == 1  # not accepted, so kept
+    assert run.suppressed == 0
+
+
+def test_parse_drops_when_any_suppression_is_accepted() -> None:
+    doc = sarif.parse(
+        _suppression_doc(
+            [
+                {"kind": "inSource", "status": "underReview"},
+                {"kind": "external"},  # accepted by default
+            ]
+        ),
+        "semgrep",
+        "/r",
+    )
+    assert doc is not None
+    (run,) = doc.runs()
+    assert run.results() == []
+    assert run.suppressed == 1
+
+
+def test_merge_runs_totals_suppressed_counts() -> None:
+    suppressed_doc = _suppression_doc([{"kind": "inSource"}])
+    first = sarif.parse_run(suppressed_doc, "semgrep", "/r")
+    second = sarif.parse_run(suppressed_doc, "semgrep", "/r")
+    assert first is not None and second is not None
+
+    merged = sarif.merge_runs([first, second])
+
+    assert merged.suppressed == 2
+    assert merged.run["properties"]["reposcan:suppressed"] == 2
+
+
 def test_merge_runs_dedups_unions_scanners_and_carries_invocations() -> None:
     # Two tool runs report the same finding (same rule and location) plus a unique one;
     # merge_runs dedups the shared finding, unions its scanner list, and carries both
