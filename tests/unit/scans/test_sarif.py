@@ -254,16 +254,42 @@ def test_parse_keeps_findings_with_a_rejected_suppression() -> None:
     assert run.suppressed == 0
 
 
-def test_merge_runs_totals_suppressed_counts() -> None:
-    suppressed_doc = _suppression_doc([{"kind": "inSource"}])
-    first = sarif.parse_run(suppressed_doc, "semgrep", "/r")
-    second = sarif.parse_run(suppressed_doc, "semgrep", "/r")
-    assert first is not None and second is not None
+def _suppressed_run(line: int, scanner: str = "semgrep") -> sarif.SarifRun:
+    doc = json.loads(_suppression_doc([{"kind": "inSource"}]))
+    doc["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"] = {
+        "startLine": line
+    }
+    run = sarif.parse_run(json.dumps(doc), scanner, "/r")
+    assert run is not None
+    return run
 
-    merged = sarif.merge_runs([first, second])
 
+def test_merge_runs_counts_distinct_suppressed_findings() -> None:
+    merged = sarif.merge_runs([_suppressed_run(1), _suppressed_run(2)])
     assert merged.suppressed == 2
-    assert merged.run["properties"]["reposcan:suppressed"] == 2
+    assert merged.to_dict()["properties"]["reposcan:suppressed"] == 2
+
+
+def test_merge_runs_counts_a_finding_two_tools_suppress_once() -> None:
+    merged = sarif.merge_runs(
+        [_suppressed_run(1, "trivy"), _suppressed_run(1, "grype")]
+    )
+    assert merged.suppressed == 1
+
+
+def test_merge_runs_does_not_count_a_finding_another_tool_reports() -> None:
+    reported = sarif.SarifRun.from_results(
+        "grype", "1", [sarif.SarifResult.build("R", "k", "/r/app.py", 1, "grype", "/r")]
+    )
+    merged = sarif.merge_runs([_suppressed_run(1, "trivy"), reported])
+    assert len(merged.results()) == 1
+    assert merged.suppressed == 0
+
+
+def test_suppressed_keys_stay_out_of_the_rendered_run() -> None:
+    run = _suppressed_run(1)
+    assert run.suppressed == 1
+    assert "_reposcanSuppressedKeys" not in json.dumps(run.to_dict())
 
 
 def test_merge_runs_dedups_unions_scanners_and_carries_invocations() -> None:

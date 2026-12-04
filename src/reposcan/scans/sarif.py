@@ -40,6 +40,10 @@ _LEVEL_RANK = {"error": 0, "warning": 1, "note": 2, "none": 3}
 # Run property recording how many findings were dropped at ingestion because they
 # carried an accepted SARIF suppression (e.g. semgrep's nosemgrep).
 _SUPPRESSED_PROPERTY = "reposcan:suppressed"
+# Transient run key carrying the dropped findings' (rule, uri, line) keys from
+# ingestion to `merge_runs`, so a finding suppressed by several tools counts once.
+# SarifRun reads it out on construction, so it is never rendered.
+_SUPPRESSED_KEYS = "_reposcanSuppressedKeys"
 
 
 @dataclass(frozen=True)
@@ -162,9 +166,13 @@ class SarifRun:
     kind: ClassVar[ArtifactKind] = ArtifactKind.SARIF
     run: dict[str, Any]
     tool_invocations: list[ToolInvocationRecord] = field(default_factory=list)
+    suppressed_keys: set[tuple[str, str, int]] = field(default_factory=set)
 
     def __post_init__(self) -> None:
-        """Read reposcan's own invocations out of the run and into records."""
+        """Read reposcan's own invocations and suppressed keys out of the run."""
+        for key in self.run.pop(_SUPPRESSED_KEYS, []):
+            rule_id, uri, line = key
+            self.suppressed_keys.add((str(rule_id), str(uri), int(line)))
         kept: list[dict[str, Any]] = []
         for invocation in self.run.get("invocations", []):
             record = _deserialize_invocation(invocation)
@@ -214,6 +222,8 @@ class SarifRun:
     @property
     def suppressed(self) -> int:
         """How many findings were dropped at ingestion for carrying a suppression."""
+        if self.suppressed_keys:
+            return len(self.suppressed_keys)
         value = self.run.get("properties", {}).get(_SUPPRESSED_PROPERTY, 0)
         return value if isinstance(value, int) else 0
 
@@ -393,7 +403,10 @@ def merge_runs(runs: Sequence[SarifRun]) -> SarifRun:
     if rules:
         driver["rules"] = rules
     merged: dict[str, Any] = {"tool": {"driver": driver}, "results": results}
-    suppressed = sum(run.suppressed for run in runs)
+    # Count each suppressed finding once, and not at all if another tool reports it.
+    keyed = {key for run in runs for key in run.suppressed_keys} - set(by_key)
+    unkeyed = sum(run.suppressed for run in runs if not run.suppressed_keys)
+    suppressed = len(keyed) + unkeyed
     if suppressed:
         merged.setdefault("properties", {})[_SUPPRESSED_PROPERTY] = suppressed
     return SarifRun(
@@ -415,17 +428,21 @@ def _normalize(document: dict[str, Any], scanner: str, target: str) -> None:
     for run in document.get("runs", []):
         rule_levels = _rule_levels(run)
         kept: list[dict[str, Any]] = []
-        dropped = 0
+        dropped: list[tuple[str, str, int]] = []
         for result in run.get("results", []):
-            if _suppressed(result):
-                dropped += 1
-                continue
+            # Normalized either way, so a dropped finding's key matches a reported one.
             _normalize_result(result, scanner, target, rule_levels)
+            if _suppressed(result):
+                dropped.append(SarifResult(result).key)
+                continue
             kept.append(result)
         run["results"] = kept
         if dropped:
-            run.setdefault("properties", {})[_SUPPRESSED_PROPERTY] = dropped
-            logger.info("ignored %d suppressed finding(s) from %s", dropped, scanner)
+            run[_SUPPRESSED_KEYS] = dropped
+            run.setdefault("properties", {})[_SUPPRESSED_PROPERTY] = len(set(dropped))
+            logger.info(
+                "ignored %d suppressed finding(s) from %s", len(dropped), scanner
+            )
 
 
 def _suppressed(result: dict[str, Any]) -> bool:
