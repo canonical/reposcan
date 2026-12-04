@@ -17,10 +17,40 @@ from reposcan.scans.sbom import SbomScan
 _NO_CTX = cast(ExecutionContext, None)
 
 
-def _cyclonedx(components: list[dict]) -> str:
-    return json.dumps(
-        {"bomFormat": "CycloneDX", "specVersion": "1.5", "components": components}
-    )
+def _cyclonedx(
+    components: list[dict],
+    *,
+    root: str | None = None,
+    dependencies: dict[str, list[str]] | None = None,
+) -> str:
+    document: dict = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "components": components,
+    }
+    if root is not None:
+        document["metadata"] = {
+            "component": {"bom-ref": root, "type": "application", "name": "/scan"}
+        }
+    if dependencies is not None:
+        document["dependencies"] = [
+            {"ref": ref, "dependsOn": depends_on}
+            for ref, depends_on in dependencies.items()
+        ]
+    return json.dumps(document)
+
+
+def _merge(*outputs: tuple[str, str]) -> CycloneDxDocument:
+    documents = [cyclonedx.parse(text, scanner) for scanner, text in outputs]
+    assert all(document is not None for document in documents)
+    return cyclonedx.merge(cast(list[CycloneDxDocument], documents))
+
+
+def _graph(document: CycloneDxDocument) -> dict[str, list[str]]:
+    return {
+        dependency["ref"]: dependency["dependsOn"]
+        for dependency in document.to_dict().get("dependencies", [])
+    }
 
 
 def test_merge_dedups_by_purl_and_annotates_scanners() -> None:
@@ -40,6 +70,162 @@ def test_merge_dedups_by_purl_and_annotates_scanners() -> None:
         if p["name"] == "reposcan:scanner"
     ]
     assert scanners == ["trivy", "syft"]
+
+
+def test_merge_without_dependencies_adds_no_graph() -> None:
+    result = _merge(("trivy", _cyclonedx([{"name": "a", "purl": "pkg:npm/a@1"}])))
+    assert "dependencies" not in result.to_dict()
+    assert "metadata" not in result.to_dict()
+
+
+def test_merge_unions_dependency_graphs_onto_merged_refs() -> None:
+    # Each tool names the same packages with its own bom-refs. The merged graph must
+    # use the refs of the merged components, keep the root's direct edges, and union
+    # the edges both tools reported.
+    trivy = _cyclonedx(
+        [
+            {"bom-ref": "pkg:npm/app@1", "name": "app", "purl": "pkg:npm/app@1"},
+            {"bom-ref": "t-lib", "name": "lib", "purl": "pkg:npm/lib@1"},
+        ],
+        root="trivy-root",
+        dependencies={"trivy-root": ["pkg:npm/app@1"], "pkg:npm/app@1": ["t-lib"]},
+    )
+    syft = _cyclonedx(
+        [
+            {"bom-ref": "s-app", "name": "app", "purl": "pkg:npm/app@1"},
+            {"bom-ref": "s-util", "name": "util", "purl": "pkg:npm/util@1"},
+        ],
+        root="syft-root",
+        dependencies={"syft-root": ["s-app"], "s-app": ["s-util"]},
+    )
+
+    result = _merge(("trivy", trivy), ("syft", syft))
+
+    refs = {c["purl"]: c["bom-ref"] for c in result.components()}
+    assert result.to_dict()["metadata"]["component"]["bom-ref"] == "trivy-root"
+    assert _graph(result) == {
+        "trivy-root": [refs["pkg:npm/app@1"]],
+        refs["pkg:npm/app@1"]: [refs["pkg:npm/lib@1"], refs["pkg:npm/util@1"]],
+    }
+
+
+def test_merge_keeps_bom_refs_unique_across_tools() -> None:
+    # Two tools reuse the same bom-ref for different packages; each edge must still
+    # point at the package its own tool meant.
+    trivy = _cyclonedx(
+        [
+            {"bom-ref": "1", "name": "a", "purl": "pkg:npm/a@1"},
+            {"bom-ref": "2", "name": "b", "purl": "pkg:npm/b@1"},
+        ],
+        dependencies={"1": ["2"]},
+    )
+    syft = _cyclonedx(
+        [
+            {"bom-ref": "1", "name": "c", "purl": "pkg:npm/c@1"},
+            {"bom-ref": "2", "name": "d", "purl": "pkg:npm/d@1"},
+        ],
+        dependencies={"1": ["2"]},
+    )
+
+    result = _merge(("trivy", trivy), ("syft", syft))
+
+    refs = {c["purl"]: c["bom-ref"] for c in result.components()}
+    assert len(set(refs.values())) == 4
+    assert _graph(result) == {
+        refs["pkg:npm/a@1"]: [refs["pkg:npm/b@1"]],
+        refs["pkg:npm/c@1"]: [refs["pkg:npm/d@1"]],
+    }
+
+
+def test_merge_keeps_nested_component_refs_unique_and_reachable() -> None:
+    # bom-refs must be unique across the document, nested components included, and
+    # an edge may point at a nested component.
+    trivy = _cyclonedx(
+        [{"bom-ref": "x", "name": "x", "purl": "pkg:npm/x@1"}],
+        dependencies={"x": []},
+    )
+    cdxgen = _cyclonedx(
+        [
+            {
+                "bom-ref": "parent",
+                "name": "parent",
+                "purl": "pkg:npm/parent@1",
+                "components": [{"bom-ref": "x", "name": "inner"}],
+            }
+        ],
+        dependencies={"parent": ["x"]},
+    )
+
+    result = _merge(("trivy", trivy), ("cdxgen", cdxgen))
+
+    top = {c["name"]: c for c in result.components()}
+    inner_ref = top["parent"]["components"][0]["bom-ref"]
+    assert inner_ref != top["x"]["bom-ref"]
+    assert _graph(result) == {
+        top["x"]["bom-ref"]: [],
+        top["parent"]["bom-ref"]: [inner_ref],
+    }
+
+
+def test_merge_root_ref_does_not_collide_with_another_tools_component_ref() -> None:
+    trivy = _cyclonedx(
+        [{"bom-ref": "pkg:npm/a@1", "name": "a", "purl": "pkg:npm/a@1"}],
+        root="r",
+        dependencies={"r": ["pkg:npm/a@1"]},
+    )
+    syft = _cyclonedx(
+        [
+            {"bom-ref": "s-a", "name": "a", "purl": "pkg:npm/a@1"},
+            {"bom-ref": "r", "name": "b", "purl": "pkg:npm/b@1"},
+        ],
+        dependencies={"s-a": ["r"]},
+    )
+
+    result = _merge(("trivy", trivy), ("syft", syft))
+
+    refs = {c["name"]: c["bom-ref"] for c in result.components()}
+    assert result.to_dict()["metadata"]["component"]["bom-ref"] == "r"
+    assert refs["b"] != "r"
+    assert _graph(result) == {"r": [refs["a"]], refs["a"]: [refs["b"]]}
+
+
+def test_merge_unions_edges_of_a_package_one_tool_lists_twice() -> None:
+    # A tool can list the same purl twice under different refs; both refs map to the
+    # one merged component, and a ref only a later duplicate carries is still used.
+    output = _cyclonedx(
+        [
+            {"name": "a", "purl": "pkg:npm/a@1"},
+            {"bom-ref": "a2", "name": "a", "purl": "pkg:npm/a@1"},
+            {"bom-ref": "a3", "name": "a", "purl": "pkg:npm/a@1"},
+            {"bom-ref": "b", "name": "b", "purl": "pkg:npm/b@1"},
+            {"bom-ref": "c", "name": "c", "purl": "pkg:npm/c@1"},
+        ],
+        dependencies={"a2": ["b"], "a3": ["c"]},
+    )
+
+    result = _merge(("syft", output))
+
+    refs = {c["name"]: c["bom-ref"] for c in result.components()}
+    assert refs["a"] == "a2"
+    assert _graph(result) == {"a2": ["b", "c"]}
+
+
+def test_merge_drops_edges_to_unknown_components() -> None:
+    # An edge to a component the document does not list (e.g. the "." root that parse
+    # drops) is dropped rather than left dangling. An explicit empty dependsOn ("no
+    # dependencies") is kept, but dropped edges are not turned into that claim.
+    output = _cyclonedx(
+        [
+            {"bom-ref": "a", "name": "a", "purl": "pkg:npm/a@1"},
+            {"bom-ref": "b", "name": "b", "purl": "pkg:npm/b@1"},
+            {"bom-ref": "dot", "type": "file", "name": "."},
+        ],
+        dependencies={"a": ["missing"], "b": [], "dot": ["a"]},
+    )
+
+    result = _merge(("syft", output))
+
+    assert _graph(result) == {"b": []}
 
 
 def test_include_dev_dependencies_steers_each_tool() -> None:

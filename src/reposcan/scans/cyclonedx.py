@@ -300,10 +300,50 @@ def _merge_scanners(into: dict[str, Any], other: dict[str, Any]) -> None:
             _record_scanner(into, str(prop.get("value", "")))
 
 
+def _unique_ref(ref: str, used: set[str]) -> str:
+    """`ref`, or `ref` with a numeric suffix if another component already uses it."""
+    candidate = ref
+    suffix = 1
+    while candidate in used:
+        candidate = f"{ref}-{suffix}"
+        suffix += 1
+    used.add(candidate)
+    return candidate
+
+
+def _adopt_nested_refs(
+    component: dict[str, Any],
+    index: int,
+    used: set[str],
+    merged_refs: dict[tuple[int, str], str],
+) -> None:
+    """Make the bom-refs of `component`'s nested components unique, and map them.
+
+    bom-refs must be unique across the whole document, nested components included,
+    and edges may point at a nested component.
+    """
+    for child in component.get("components", []):
+        ref = child.get("bom-ref")
+        if ref:
+            child["bom-ref"] = _unique_ref(str(ref), used)
+            merged_refs[(index, str(ref))] = child["bom-ref"]
+        _adopt_nested_refs(child, index, used, merged_refs)
+
+
 def merge(documents: Sequence[CycloneDxDocument]) -> CycloneDxDocument:
     """Consolidate one or more normalized CycloneDX SBOMs into one deduped SBOM.
 
     Components with the same package URL (or type/name/version) are deduped.
+
+    Each tool's dependency graph is carried over too. A tool's `bom-ref`s only mean
+    something within its own document, so every edge is rewritten to the `bom-ref`
+    of the merged component it now points to, and the edges of all tools are unioned.
+    Every tool describes the same scanned repository, so the first document's
+    `metadata.component` becomes the merged root, and the other tools' roots are
+    rewritten to it. That keeps direct dependencies (edges from the root) distinct
+    from transitive ones. Edges that point to no component in the merged SBOM (for
+    example, into the nested components of a duplicate that was deduped away) are
+    dropped.
 
     Args:
         documents: The normalized CycloneDX artifacts to combine.
@@ -311,27 +351,73 @@ def merge(documents: Sequence[CycloneDxDocument]) -> CycloneDxDocument:
     Returns:
         A single CycloneDxDocument (CycloneDX 1.5).
     """
+    rendered = [document.to_dict() for document in documents]
     by_key: dict[str, dict[str, Any]] = {}
     order: list[str] = []
-    for document in documents:
-        for component in document.to_dict().get("components", []):
+    used_refs: set[str] = set()
+    root: dict[str, Any] | None = None
+    # (document index, the document's own bom-ref) -> the bom-ref in the merged SBOM.
+    merged_refs: dict[tuple[int, str], str] = {}
+    for index, source_document in enumerate(rendered):
+        document_root = source_document.get("metadata", {}).get("component")
+        if isinstance(document_root, dict) and document_root.get("bom-ref"):
+            if root is None:
+                root = copy.deepcopy(document_root)
+                root["bom-ref"] = _unique_ref(str(root["bom-ref"]), used_refs)
+            merged_refs[(index, str(document_root["bom-ref"]))] = root["bom-ref"]
+        for component in source_document.get("components", []):
             key = _component_key(component)
+            ref = component.get("bom-ref")
             if key in by_key:
-                _merge_scanners(by_key[key], component)
+                kept = by_key[key]
+                _merge_scanners(kept, component)
+            else:
+                kept = copy.deepcopy(component)
+                # Assigned below, unique across every tool's components.
+                kept.pop("bom-ref", None)
+                _adopt_nested_refs(kept, index, used_refs, merged_refs)
+                by_key[key] = kept
+                order.append(key)
+            if ref:
+                if "bom-ref" not in kept:
+                    kept["bom-ref"] = _unique_ref(str(ref), used_refs)
+                merged_refs[(index, str(ref))] = kept["bom-ref"]
+
+    dependencies: dict[str, list[str]] = {}
+    for index, source_document in enumerate(rendered):
+        for dependency in source_document.get("dependencies", []):
+            source = merged_refs.get((index, str(dependency.get("ref", ""))))
+            if source is None:
                 continue
-            copied = copy.deepcopy(component)
-            by_key[key] = copied
-            order.append(key)
+            depends_on = dependency.get("dependsOn", [])
+            resolved = [
+                target
+                for target in (merged_refs.get((index, str(ref))) for ref in depends_on)
+                if target is not None and target != source
+            ]
+            # An empty dependsOn states the component has no dependencies; keep that,
+            # but don't turn edges to unknown components into that claim.
+            if resolved or not depends_on:
+                targets = dependencies.setdefault(source, [])
+                targets.extend(t for t in resolved if t not in targets)
+
     content: dict[str, Any] = {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
         "components": [by_key[key] for key in order],
     }
+    if root is not None:
+        content["metadata"] = {"component": root}
+    if dependencies:
+        content["dependencies"] = [
+            {"ref": ref, "dependsOn": depends_on}
+            for ref, depends_on in dependencies.items()
+        ]
     # Carry every input's recorded formulation (tool provenance) onto the merged SBOM.
     formulation = [
         entry
-        for document in documents
-        for entry in document.to_dict().get("formulation", [])
+        for source_document in rendered
+        for entry in source_document.get("formulation", [])
     ]
     if formulation:
         content["formulation"] = formulation
