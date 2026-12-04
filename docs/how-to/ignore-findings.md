@@ -35,6 +35,17 @@ Other tools have their own conventions: semgrep honours `# nosemgrep`, checkov
 `# checkov:skip=<id>`, and trufflehog a `# trufflehog:ignore` comment on the
 finding's line.
 
+Most tools omit their ignored findings from the report entirely, so reposcan
+never sees them. semgrep is different: it still emits a `# nosemgrep` finding in
+its SARIF, annotated with a SARIF `suppressions` entry. reposcan honours that
+annotation: any finding whose `suppressions` marks it as accepted is dropped at
+ingestion, before it reaches the report, the database, or `--fail-on`. SARIF
+defines no default suppression status, so reposcan treats a missing status as
+accepted (semgrep emits a bare `{"kind": "inSource"}`). A suppression marked
+`underReview` alone does not hide the finding, and any `rejected` suppression
+keeps it reported. The action's summary reports how many findings were
+suppressed in this way.
+
 ## reposcan ignorefile
 
 reposcan supports its own suppression configuration to enable a single,

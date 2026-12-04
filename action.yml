@@ -78,6 +78,11 @@ outputs:
   findings-total:
     description: Total findings across all findings scans.
     value: ${{ steps.scan.outputs.findings-total }}
+  suppressed-total:
+    description: >-
+      Total findings ignored because the scanner marked them as suppressed
+      (e.g. semgrep's nosemgrep), across all findings scans.
+    value: ${{ steps.scan.outputs.suppressed-total }}
 
 runs:
   using: composite
@@ -135,17 +140,18 @@ runs:
         {
           echo "## reposcan results"
           echo
-          echo "| scan | status | findings |"
-          echo "| --- | --- | --- |"
+          echo "| scan | status | findings | suppressed |"
+          echo "| --- | --- | --- | --- |"
         } > "${summary}"
 
         error=0        # a tool or setup failure
         issue_found=0  # a scan reported a finding at or above the fail-on level
         total=0
+        suppressed_total=0
 
         for scan in "${order[@]}"; do
           if [ "${enabled[${scan}]}" != "true" ]; then
-            echo "| ${scan} | skipped | - |" >> "${summary}"
+            echo "| ${scan} | skipped | - | - |" >> "${summary}"
             continue
           fi
           if [ "${scan}" = "sbom" ]; then
@@ -167,24 +173,26 @@ runs:
           # fail-on), 1 (internal error), or 2 (usage error).
           if [ "${rc}" != "0" ] && [ "${rc}" != "3" ]; then
             echo "::error::${scan} scan failed (exit ${rc})"
-            echo "| ${scan} | failed (exit ${rc}) | - |" >> "${summary}"
+            echo "| ${scan} | failed (exit ${rc}) | - | - |" >> "${summary}"
             error=1
             continue
           fi
 
           if [ "${scan}" = "sbom" ]; then
             n=$(jq '(.components // []) | length' "${out}" 2>/dev/null || echo 0)
-            echo "| sbom | ok | ${n} component(s) |" >> "${summary}"
+            echo "| sbom | ok | ${n} component(s) | - |" >> "${summary}"
             continue
           fi
 
           n=$(jq '[.runs[]?.results[]?] | length' "${out}")
+          suppressed=$(jq '[.runs[]?.properties["reposcan:suppressed"] // 0] | add // 0' "${out}" 2>/dev/null || echo 0)
           total=$((total + n))
+          suppressed_total=$((suppressed_total + suppressed))
           if [ "${rc}" = "3" ]; then
             issue_found=1
-            echo "| ${scan} | findings | ${n} |" >> "${summary}"
+            echo "| ${scan} | findings | ${n} | ${suppressed} |" >> "${summary}"
           else
-            echo "| ${scan} | ok | ${n} |" >> "${summary}"
+            echo "| ${scan} | ok | ${n} | ${suppressed} |" >> "${summary}"
           fi
         done
 
@@ -207,6 +215,7 @@ runs:
           echo "sarif-dir=${sarif_dir}"
           echo "summary-file=${summary}"
           echo "findings-total=${total}"
+          echo "suppressed-total=${suppressed_total}"
           echo "sarif-present=${sarif_present}"
           echo "should-fail=${should_fail}"
         } >> "${GITHUB_OUTPUT}"
