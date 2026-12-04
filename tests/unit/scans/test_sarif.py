@@ -240,6 +240,20 @@ def test_parse_drops_when_any_suppression_is_accepted() -> None:
     assert run.suppressed == 1
 
 
+def test_parse_keeps_findings_with_a_rejected_suppression() -> None:
+    doc = sarif.parse(
+        _suppression_doc(
+            [{"kind": "inSource"}, {"kind": "external", "status": "rejected"}]
+        ),
+        "semgrep",
+        "/r",
+    )
+    assert doc is not None
+    (run,) = doc.runs()
+    assert len(run.results()) == 1  # a rejected suppression overrules the accepted
+    assert run.suppressed == 0
+
+
 def test_merge_runs_totals_suppressed_counts() -> None:
     suppressed_doc = _suppression_doc([{"kind": "inSource"}])
     first = sarif.parse_run(suppressed_doc, "semgrep", "/r")

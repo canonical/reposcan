@@ -429,17 +429,19 @@ def _normalize(document: dict[str, Any], scanner: str, target: str) -> None:
 
 
 def _suppressed(result: dict[str, Any]) -> bool:
-    """Whether any suppression marks this finding as accepted, so it is ignored.
+    """Whether the finding's suppressions mark it as accepted, so it is ignored.
 
-    SARIF's suppression.status defaults to "accepted", so a bare semgrep
-    {"kind": "inSource"} is accepted; an explicit "underReview" is not.
+    SARIF defines no default status; reposcan treats a missing status as accepted,
+    since semgrep's nosemgrep emits a bare {"kind": "inSource"}. A finding is
+    ignored when at least one suppression is accepted and none is "rejected" (a
+    reviewer overruling the suppression); "underReview" alone does not suppress.
     """
-    for suppression in result.get("suppressions") or []:
-        if not isinstance(suppression, dict):
-            continue
-        if suppression.get("status", "accepted") == "accepted":
-            return True
-    return False
+    statuses = [
+        suppression.get("status", "accepted")
+        for suppression in result.get("suppressions") or []
+        if isinstance(suppression, dict)
+    ]
+    return "accepted" in statuses and "rejected" not in statuses
 
 
 def _normalize_result(
