@@ -315,6 +315,10 @@ class SarifDocument:
         """The number of findings across every run."""
         return len(self.results())
 
+    def suppressed(self) -> int:
+        """The number of findings dropped for carrying a suppression, across runs."""
+        return sum(run.suppressed for run in self.runs())
+
     def rows(self) -> tuple[list[str], list[list[str]]]:
         """A table of findings for presentation, most severe first."""
         headers = ["LEVEL", "TOOL", "RULE", "LOCATION", "MESSAGE"]

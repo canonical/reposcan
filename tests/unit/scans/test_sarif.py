@@ -292,6 +292,13 @@ def test_suppressed_keys_stay_out_of_the_rendered_run() -> None:
     assert "_reposcanSuppressedKeys" not in json.dumps(run.to_dict())
 
 
+def test_document_totals_suppressed_counts_after_a_round_trip() -> None:
+    report = sarif.SarifDocument.from_runs([_suppressed_run(1), _suppressed_run(2)])
+    reread = sarif.parse(json.dumps(report.to_dict()))
+    assert reread is not None
+    assert reread.suppressed() == 2  # read back from the reposcan:suppressed property
+
+
 def test_merge_runs_dedups_unions_scanners_and_carries_invocations() -> None:
     # Two tool runs report the same finding (same rule and location) plus a unique one;
     # merge_runs dedups the shared finding, unions its scanner list, and carries both

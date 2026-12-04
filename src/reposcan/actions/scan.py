@@ -245,5 +245,9 @@ class ScanCommand(Action):
                 _FAIL_RANK.get(finding.level, 2) >= threshold
                 for finding in report.results()
             )
-            logger.info("scan complete: %d finding(s)", report.count())
+            logger.info(
+                "scan complete: %d finding(s), %d suppressed",
+                report.count(),
+                report.suppressed(),
+            )
             return FINDINGS_EXIT_CODE if fails else 0
