@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -24,7 +24,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_ToolOutputs = list[tuple[ToolInvocation, ExecResult]]
+# Each tool's output, with the index of its record in the scan's provenance.
+_ToolOutputs = list[tuple[ToolInvocation, ExecResult, int]]
 
 
 def _run_tools(
@@ -52,8 +53,8 @@ def _run_tools(
         stream: When True, echo each tool's live progress (its stderr) to the console.
 
     Returns:
-        The (invocation, output) of each tool that ran, plus provenance records, or the
-        first Failure encountered.
+        The (invocation, output, provenance index) of each tool that ran, plus the
+        provenance records, or the first Failure encountered.
     """
     outputs: _ToolOutputs = []
     provenance: list[ToolInvocationRecord] = []
@@ -108,11 +109,21 @@ def _run_tools(
                 note = f"{invocation.tool} wrote no output to {invocation.output_file}"
                 if invocation.optional:
                     logger.warning("%s", note)
+                    _mark_unsuccessful(provenance, len(provenance) - 1)
                     continue
                 return Failure(reason=note)
             result = ExecResult(result.exit_code, content, result.stderr)
-        outputs.append((invocation, result))
+        outputs.append((invocation, result, len(provenance) - 1))
     return outputs, provenance
+
+
+def _mark_unsuccessful(provenance: list[ToolInvocationRecord], index: int) -> None:
+    """Record that the tool at `index` gave nothing usable, so the scan is partial.
+
+    The tool exited with an accepted code, but its output was missing or could not be
+    read, so the scan holds nothing from it.
+    """
+    provenance[index] = replace(provenance[index], successful=False)
 
 
 def run_scan(
@@ -143,11 +154,12 @@ def run_scan(
         return outcome
     outputs, provenance = outcome
     runs: list[sarif.SarifRun] = []
-    for invocation, output in outputs:
+    for invocation, output, index in outputs:
         created = scan.create_run(invocation.tool, output, target)
         if isinstance(created, Failure):
             if invocation.optional:
                 logger.warning("skipping %s: %s", invocation.tool, created.reason)
+                _mark_unsuccessful(provenance, index)
                 continue
             return created
         runs.append(created)
@@ -189,11 +201,12 @@ def run_sbom_scan(
         return outcome
     outputs, provenance = outcome
     documents: list[cyclonedx.CycloneDxDocument] = []
-    for invocation, output in outputs:
+    for invocation, output, index in outputs:
         document = cyclonedx.parse(output.stdout, invocation.tool)
         if document is None:
             if invocation.optional:
                 logger.warning("skipping %s: not CycloneDX", invocation.tool)
+                _mark_unsuccessful(provenance, index)
                 continue
             return Failure(reason=f"{invocation.tool} did not produce CycloneDX output")
         documents.append(document)

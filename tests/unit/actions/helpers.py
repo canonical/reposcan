@@ -3,6 +3,7 @@
 
 """Shared test fixtures and helpers."""
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, cast
@@ -121,3 +122,27 @@ def patch_run_sbom_scan(
         module.run_sbom_scan = saved_gen
         module.start_session = saved_session
         module.read_repository_state = saved_repository
+
+
+class _ListHandler(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.messages.append(record.getMessage())
+
+
+@contextmanager
+def capture_logs() -> Iterator[list[str]]:
+    """Collect the messages reposcan logs at INFO and above while the block runs."""
+    handler = _ListHandler()
+    logger = logging.getLogger("reposcan")
+    previous_level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    try:
+        yield handler.messages
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)

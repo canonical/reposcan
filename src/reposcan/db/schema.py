@@ -131,7 +131,7 @@ INVOCATION = TableSchema(
         "working_directory",  # the directory it ran in, as seen in the context
         "environment_json",  # env vars set by reposcan for the command
         "exit_code",  # the code the process exited with
-        "successful",  # whether that code counted as success for this tool
+        "successful",  # whether it exited with an accepted code and gave usable output
     ),
     create="""
 CREATE TABLE IF NOT EXISTS invocation (
