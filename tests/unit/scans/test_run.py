@@ -6,13 +6,15 @@
 import hashlib
 from collections.abc import Mapping, Sequence
 
+import reposcan.scans.run as run_module
 from reposcan.execution.context import ExecutionContext
 from reposcan.execution.process import ExecResult, Failure
 from reposcan.scans import sarif
 from reposcan.scans.analysis import ScanStatus, scan_status
 from reposcan.scans.base import SecurityScan
 from reposcan.scans.model import ToolInvocation
-from reposcan.scans.run import run_scan
+from reposcan.scans.run import run_sbom_scan, run_scan
+from reposcan.scans.sbom import SbomScan
 
 
 class _FakeContext:
@@ -192,3 +194,70 @@ def test_a_scan_whose_tools_all_succeeded_is_complete() -> None:
     run = run_scan(scan, ctx, "/scan/acme", "/opt/reposcan")
     assert not isinstance(run, Failure)
     assert scan_status(run) is ScanStatus.COMPLETE
+
+
+class _NoOutputFileContext(_FakeContext):
+    # The tool exits 0, but reading its output file back fails.
+    def run(self, command: Sequence[str], **kwargs: object) -> ExecResult | Failure:
+        if command[0] == "cat":
+            return ExecResult(1, "", "cat: /out.json: No such file or directory")
+        return super().run(command)
+
+
+def test_an_optional_tool_that_wrote_no_output_file_makes_the_scan_partial() -> None:
+    # The tool's exit code was fine, but it left nothing to read, so the scan holds
+    # nothing from it and must not report itself as complete.
+    ctx = _NoOutputFileContext(ExecResult(0, "", ""))
+    inv = ToolInvocation("checkov", ["-d", "x"], output_file="/out.json", optional=True)
+    run = run_scan(_Scan([inv]), ctx, "/scan/acme", "/opt/reposcan")
+    assert not isinstance(run, Failure)
+    (recorded,) = run.tool_invocations
+    assert recorded.exit_code == 0
+    assert recorded.successful is False
+    assert scan_status(run) is ScanStatus.PARTIAL
+
+
+class _UnparseableScan(SecurityScan):
+    # An optional tool that exits 0 but whose output create_run cannot parse.
+    name = "faux"
+
+    def invocations(self, ctx: ExecutionContext, target: str) -> list[ToolInvocation]:
+        return [ToolInvocation("trufflehog", ["--version"], optional=True)]
+
+    def create_run(
+        self, tool: str, output: ExecResult, target: str
+    ) -> sarif.SarifRun | Failure:
+        return Failure(reason="not SARIF")
+
+
+def test_an_optional_tool_with_unparseable_output_makes_the_scan_partial() -> None:
+    ctx = _FakeContext(ExecResult(0, "garbage", ""))
+    run = run_scan(_UnparseableScan(), ctx, "/scan/acme", "/opt/reposcan")
+    assert not isinstance(run, Failure)
+    (recorded,) = run.tool_invocations
+    assert recorded.successful is False
+    assert scan_status(run) is ScanStatus.PARTIAL
+
+
+class _Sbom(SbomScan):
+    def __init__(self, invocations: list[ToolInvocation]) -> None:
+        super().__init__()
+        self._invocations = invocations
+
+    def invocations(self, ctx: ExecutionContext, target: str) -> list[ToolInvocation]:
+        return self._invocations
+
+
+def test_an_optional_sbom_tool_without_cyclonedx_makes_the_sbom_partial() -> None:
+    ctx = _FakeContext(ExecResult(0, "not json", ""))
+    sbom = _Sbom([ToolInvocation("cdxgen", [], optional=True)])
+    original = run_module.resolve_dependencies
+    run_module.resolve_dependencies = lambda ctx, target, *args, **kwargs: target
+    try:
+        document = run_sbom_scan(sbom, ctx, "/scan/acme", "/opt/reposcan")
+    finally:
+        run_module.resolve_dependencies = original
+    assert not isinstance(document, Failure)
+    (recorded,) = document.tool_invocations
+    assert recorded.successful is False
+    assert scan_status(document) is ScanStatus.PARTIAL

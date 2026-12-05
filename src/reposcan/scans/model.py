@@ -40,6 +40,8 @@ class ToolInvocationRecord(ToolInvocation):
     `command` is the full argv as run (executable and every argument). `environment`
     holds only the variables reposcan set for the run, never the inherited process
     environment, so no ambient secrets are written into a shareable report.
+    `successful` is False when the tool did not run, exited with a code outside
+    `ok_codes`, or exited with an accepted code but gave no usable output.
     """
 
     version: str = ""
