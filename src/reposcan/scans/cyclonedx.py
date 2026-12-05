@@ -293,17 +293,141 @@ def _deserialize_invocation(workflow: dict[str, Any]) -> ToolInvocationRecord:
     )
 
 
-def _merge_scanners(into: dict[str, Any], other: dict[str, Any]) -> None:
-    """Union `other`'s reposcan:scanner properties into `into` (no duplicates)."""
-    for prop in other.get("properties", []):
-        if prop.get("name") == SCANNER_PROPERTY:
-            _record_scanner(into, str(prop.get("value", "")))
+# Fields that identify the package. They are taken from the first tool only:
+# tools split a name differently (cdxgen gives a Go module's path as group and
+# name, trivy and syft as the name alone), so mixing them makes a wrong name.
+_IDENTITY_FIELDS = frozenset({"bom-ref", "type", "name", "group", "version", "purl"})
+# Objects that only make sense whole (one organization, one license choice, one
+# identity claim, one pedigree), so they are taken from a single tool. CycloneDX
+# also doesn't allow a license expression to be mixed with license objects.
+_WHOLE_FIELDS = frozenset(
+    {"licenses", "supplier", "manufacturer", "identity", "pedigree"}
+)
+
+
+def _is_empty(value: Any) -> bool:
+    return value is None or value == "" or value == [] or value == {}
+
+
+def _without_refs(value: Any) -> Any:
+    """A deep copy of `value` with every nested bom-ref removed.
+
+    bom-refs must be unique across the merged document, and a later tool's refs
+    only mean something in its own document.
+    """
+    if isinstance(value, dict):
+        return {k: _without_refs(v) for k, v in value.items() if k != "bom-ref"}
+    if isinstance(value, list):
+        return [_without_refs(item) for item in value]
+    return value
+
+
+def _list_item_key(field_name: str, item: Any) -> str:
+    """What makes `item` a duplicate of another item in the `field_name` list."""
+    if isinstance(item, dict):
+        if field_name == "hashes":
+            # One digest per algorithm: a different digest from a later tool
+            # usually describes another artifact (an sdist, not the wheel).
+            return f"alg:{item.get('alg')}"
+        if field_name == "externalReferences":
+            return json.dumps([item.get("type"), item.get("url")])
+    return json.dumps(_without_refs(item), sort_keys=True)
+
+
+def _fill_missing(into: dict[str, Any], other: dict[str, Any]) -> None:
+    """Merge into `into` what `other` adds, recursing into objects.
+
+    A field `into` lacks (or has empty) is copied from `other`. Lists are unioned
+    without duplicates, and objects are merged the same way, except the fields in
+    `_WHOLE_FIELDS`, which are only taken whole. Where both have a scalar value,
+    the value already in `into` is kept.
+    """
+    for key, value in other.items():
+        if key == "bom-ref" or _is_empty(value):
+            continue
+        current = into.get(key)
+        if _is_empty(current):
+            into[key] = _without_refs(value)
+        elif key in _WHOLE_FIELDS:
+            continue
+        elif isinstance(current, dict) and isinstance(value, dict):
+            _fill_missing(current, value)
+        elif isinstance(current, list) and isinstance(value, list):
+            seen = {_list_item_key(key, item) for item in current}
+            for item in value:
+                item_key = _list_item_key(key, item)
+                if item_key not in seen:
+                    seen.add(item_key)
+                    current.append(_without_refs(item))
+
+
+def _merge_component(into: dict[str, Any], other: dict[str, Any]) -> None:
+    """Merge `other`, a later tool's record of the same package, into `into`.
+
+    The package's identity (name, group, version) and its nested components come
+    from the first tool only. Anything else a later tool adds is kept: a CPE,
+    hashes, external references, evidence or properties (including its
+    reposcan:scanner annotation) the first tool didn't report.
+    """
+    _fill_missing(
+        into,
+        {
+            key: value
+            for key, value in other.items()
+            if key not in _IDENTITY_FIELDS and key != "components"
+        },
+    )
+
+
+def _unique_ref(ref: str, used: set[str]) -> str:
+    """`ref`, or `ref` with a numeric suffix if another component already uses it."""
+    candidate = ref
+    suffix = 1
+    while candidate in used:
+        candidate = f"{ref}-{suffix}"
+        suffix += 1
+    used.add(candidate)
+    return candidate
+
+
+def _adopt_nested_refs(
+    component: dict[str, Any],
+    index: int,
+    used: set[str],
+    merged_refs: dict[tuple[int, str], str],
+) -> None:
+    """Make the bom-refs of `component`'s nested components unique, and map them.
+
+    bom-refs must be unique across the whole document, nested components included,
+    and edges may point at a nested component.
+    """
+    for child in component.get("components", []):
+        ref = child.get("bom-ref")
+        if ref:
+            child["bom-ref"] = _unique_ref(str(ref), used)
+            merged_refs[(index, str(ref))] = child["bom-ref"]
+        _adopt_nested_refs(child, index, used, merged_refs)
 
 
 def merge(documents: Sequence[CycloneDxDocument]) -> CycloneDxDocument:
     """Consolidate one or more normalized CycloneDX SBOMs into one deduped SBOM.
 
-    Components with the same package URL (or type/name/version) are deduped.
+    Components with the same package URL (or type/name/version) are deduped into
+    one record. Its name, group and version come from the first tool. A later
+    tool's other fields are merged in rather than dropped: missing fields are
+    filled, lists are unioned, objects are merged recursively, and where both
+    tools give a scalar the first tool's value is kept. Licenses, supplier,
+    manufacturer, evidence identity and pedigree are taken whole from one tool.
+
+    Each tool's dependency graph is carried over too. A tool's `bom-ref`s only mean
+    something within its own document, so every edge is rewritten to the `bom-ref`
+    of the merged component it now points to, and the edges of all tools are unioned.
+    Every tool describes the same scanned repository, so the first document's
+    `metadata.component` becomes the merged root, and the other tools' roots are
+    rewritten to it. That keeps direct dependencies (edges from the root) distinct
+    from transitive ones. Edges that point to no component in the merged SBOM (for
+    example, into the nested components of a duplicate that was deduped away) are
+    dropped.
 
     Args:
         documents: The normalized CycloneDX artifacts to combine.
@@ -311,27 +435,73 @@ def merge(documents: Sequence[CycloneDxDocument]) -> CycloneDxDocument:
     Returns:
         A single CycloneDxDocument (CycloneDX 1.5).
     """
+    rendered = [document.to_dict() for document in documents]
     by_key: dict[str, dict[str, Any]] = {}
     order: list[str] = []
-    for document in documents:
-        for component in document.to_dict().get("components", []):
+    used_refs: set[str] = set()
+    root: dict[str, Any] | None = None
+    # (document index, the document's own bom-ref) -> the bom-ref in the merged SBOM.
+    merged_refs: dict[tuple[int, str], str] = {}
+    for index, source_document in enumerate(rendered):
+        document_root = source_document.get("metadata", {}).get("component")
+        if isinstance(document_root, dict) and document_root.get("bom-ref"):
+            if root is None:
+                root = copy.deepcopy(document_root)
+                root["bom-ref"] = _unique_ref(str(root["bom-ref"]), used_refs)
+            merged_refs[(index, str(document_root["bom-ref"]))] = root["bom-ref"]
+        for component in source_document.get("components", []):
             key = _component_key(component)
+            ref = component.get("bom-ref")
             if key in by_key:
-                _merge_scanners(by_key[key], component)
+                kept = by_key[key]
+                _merge_component(kept, component)
+            else:
+                kept = copy.deepcopy(component)
+                # Assigned below, unique across every tool's components.
+                kept.pop("bom-ref", None)
+                _adopt_nested_refs(kept, index, used_refs, merged_refs)
+                by_key[key] = kept
+                order.append(key)
+            if ref:
+                if "bom-ref" not in kept:
+                    kept["bom-ref"] = _unique_ref(str(ref), used_refs)
+                merged_refs[(index, str(ref))] = kept["bom-ref"]
+
+    dependencies: dict[str, list[str]] = {}
+    for index, source_document in enumerate(rendered):
+        for dependency in source_document.get("dependencies", []):
+            source = merged_refs.get((index, str(dependency.get("ref", ""))))
+            if source is None:
                 continue
-            copied = copy.deepcopy(component)
-            by_key[key] = copied
-            order.append(key)
+            depends_on = dependency.get("dependsOn", [])
+            resolved = [
+                target
+                for target in (merged_refs.get((index, str(ref))) for ref in depends_on)
+                if target is not None and target != source
+            ]
+            # An empty dependsOn states the component has no dependencies; keep that,
+            # but don't turn edges to unknown components into that claim.
+            if resolved or not depends_on:
+                targets = dependencies.setdefault(source, [])
+                targets.extend(t for t in resolved if t not in targets)
+
     content: dict[str, Any] = {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
         "components": [by_key[key] for key in order],
     }
+    if root is not None:
+        content["metadata"] = {"component": root}
+    if dependencies:
+        content["dependencies"] = [
+            {"ref": ref, "dependsOn": depends_on}
+            for ref, depends_on in dependencies.items()
+        ]
     # Carry every input's recorded formulation (tool provenance) onto the merged SBOM.
     formulation = [
         entry
-        for document in documents
-        for entry in document.to_dict().get("formulation", [])
+        for source_document in rendered
+        for entry in source_document.get("formulation", [])
     ]
     if formulation:
         content["formulation"] = formulation
