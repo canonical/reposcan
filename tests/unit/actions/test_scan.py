@@ -23,10 +23,12 @@ from reposcan.db import read as db_read
 from reposcan.execution.process import Failure
 from reposcan.output import Format
 from reposcan.scans import sarif
+from reposcan.scans.model import ToolInvocationRecord
 from reposcan.scans.registry import SCANS
 from reposcan.scans.repo import PROPERTY_SCHEMA
 from tests.unit.actions.helpers import (
     FAKE_REPOSITORY,
+    capture_logs,
     patch_run_scan,
     sarif_run,
 )
@@ -202,3 +204,23 @@ def test_scan_command_aggregates_scan_options_with_requires() -> None:
             owners = requires["scans"]
             owners = owners if isinstance(owners, tuple) else (owners,)
             assert scan_name in owners
+
+
+def test_a_partial_scan_is_not_reported_as_complete() -> None:
+    run = sarif_run(0)
+    run.record_invocations(
+        [
+            ToolInvocationRecord(
+                "trufflehog",
+                [],
+                command=("trufflehog",),
+                exit_code=0,
+                successful=False,
+            )
+        ]
+    )
+    with capture_logs() as messages:
+        code, _ = _run(run)
+    assert code == 0
+    assert not any("scan complete" in message for message in messages)
+    assert "scan partial: 0 finding(s); no usable output from trufflehog" in messages

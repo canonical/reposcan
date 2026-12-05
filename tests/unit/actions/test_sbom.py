@@ -11,9 +11,11 @@ from contextlib import redirect_stdout
 import reposcan.actions.sbom as sbom_cmd
 from reposcan import reposcan_version
 from reposcan.execution.process import Failure
+from reposcan.scans.model import ToolInvocationRecord
 from reposcan.scans.sbom import SbomScan
 from tests.unit.actions.helpers import (
     FAKE_REPOSITORY,
+    capture_logs,
     patch_run_sbom_scan,
     sbom_artifact,
 )
@@ -67,3 +69,24 @@ def test_the_sbom_carries_analysis_metadata() -> None:
     repository = properties["reposcan:repository"]
     assert repository["origin"] == FAKE_REPOSITORY.identity.origin
     assert repository["commitSha"] == FAKE_REPOSITORY.commit_sha
+
+
+def test_a_partial_sbom_is_not_reported_as_complete() -> None:
+    artifact = sbom_artifact(2)
+    artifact.record_invocations(
+        [
+            ToolInvocationRecord("trivy", [], exit_code=0, successful=True),
+            ToolInvocationRecord("cdxgen", [], exit_code=1, successful=False),
+        ]
+    )
+    with tempfile.TemporaryDirectory() as repo:
+        action = sbom_cmd.SbomCommand(path=repo)
+        with (
+            patch_run_sbom_scan(sbom_cmd, artifact),
+            redirect_stdout(io.StringIO()),
+            capture_logs() as messages,
+        ):
+            code = action.run()
+    assert code == 0  # still an inventory, not a pass/fail verdict
+    assert not any("sbom complete" in message for message in messages)
+    assert "sbom partial: 2 component(s); no usable output from cdxgen" in messages

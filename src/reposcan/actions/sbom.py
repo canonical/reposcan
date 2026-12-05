@@ -129,5 +129,15 @@ class SbomCommand(Action):
             if isinstance(failure, Failure):
                 logger.error(failure.reason)
                 return 1
-            logger.info("sbom complete: %d component(s)", artifact.count())
+            skipped = [
+                inv.tool for inv in artifact.tool_invocations if not inv.successful
+            ]
+            if skipped:
+                logger.warning(
+                    "sbom partial: %d component(s); no usable output from %s",
+                    artifact.count(),
+                    ", ".join(skipped),
+                )
+            else:
+                logger.info("sbom complete: %d component(s)", artifact.count())
             return 0
