@@ -29,6 +29,11 @@ inputs:
       Post the results summary as a pull-request comment (on pull_request events
       only). Needs the token's 'pull-requests: write' permission.
     default: "false"
+  pr-inline:
+    description: >-
+      Post each finding as an inline pull-request comment (on pull_request events
+      only). Needs the token's 'pull-requests: write' permission.
+    default: "false"
   artifact-name:
     description: >-
       Name for the job artifact holding the SARIF/CycloneDX outputs and per-scan
@@ -211,6 +216,37 @@ runs:
           echo "should-fail=${should_fail}"
         } >> "${GITHUB_OUTPUT}"
 
+    # Give information about findings as inline PR comments
+    - name: Inline PR comments
+      if: >-
+        inputs.pr-inline == 'true'
+        && github.event_name == 'pull_request'
+        && steps.scan.outputs.sarif-present == 'true'
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        SARIF_DIR: ${{ steps.scan.outputs.sarif-dir }}
+      run: |
+        set -uo pipefail
+        jq -c '.runs[]?.results[]?
+          | {path: .locations[0].physicalLocation.artifactLocation.uri,
+             line: .locations[0].physicalLocation.region.startLine,
+             body: .message.text}
+          | select(.path and .line)' "${SARIF_DIR}"/*.sarif |
+        while read -r finding; do
+          path=$(jq -r .path <<< "${finding}")
+          line=$(jq -r .line <<< "${finding}")
+          body=$(jq -r .body <<< "${finding}")
+          gh api --method POST "repos/${GH_REPO}/pulls/${PR_NUMBER}/comments" \
+            -f body="${body}" -f commit_id="${HEAD_SHA}" -f path="${path}" \
+            -F line="${line}" -f side=RIGHT > /dev/null \
+            || echo "::warning::could not comment on ${path}:${line}"
+        done
+    
     # Upload results to the repository's code-scanning pane.
     - name: Upload SARIF to code scanning
       if: inputs.code-scanning == 'true' && steps.scan.outputs.sarif-present == 'true'
