@@ -28,4 +28,3 @@ jobs:
         with:
           fail-on: warning
           pr-comment: true
-          pr-inline: true
