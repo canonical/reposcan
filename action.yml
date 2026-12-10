@@ -286,7 +286,7 @@ runs:
         jq -c --arg marker "${marker}" '.runs[]?.results[]?
           | {path: .locations[0].physicalLocation.artifactLocation.uri,
              line: .locations[0].physicalLocation.region.startLine,
-             body: ($marker + "\n**" + "** level - `" + (.level // "unknown") + "** | rule - `"
+             body: ($marker + "\n" + "level - `" + (.level // "unknown") + " | rule - `"
                     + (.ruleId // "unknown") + "`\n\n" + (.message.text // ""))}
           | select(.path and .line)' "${SARIF_DIR}"/*.sarif |
         while read -r finding; do
