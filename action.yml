@@ -216,6 +216,40 @@ runs:
           echo "should-fail=${should_fail}"
         } >> "${GITHUB_OUTPUT}"
 
+    # Pin gh so both the PR-comment steps don't depend on the runner's copy
+    - name: Install gh
+      if: >-
+        github.event_name == 'pull_request'
+        && (inputs.pr-comment == 'true' || inputs.pr-inline == 'true')
+      continue-on-error: true
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        # Don't depend on the runner's gh; always use this exact version
+        gh_version=2.69.0
+        # verify: https://github.com/cli/cli/releases/download/v2.69.0/gh_2.69.0_checksums.txt
+        case "${RUNNER_OS}-${RUNNER_ARCH}" in
+          Linux-X64)
+            arch=amd64
+            sha256=6e3079e1220920eb61b9e8b68093f6e84b6fb0676ac7da3716689421134c7cff ;;
+          Linux-ARM64)
+            arch=arm64
+            sha256=b910b612ad001c2bce19f1cfab6c97af5afb9038abb815bbc667920901281216 ;;
+          *)
+            echo "::warning::cannot install gh ${gh_version} to comment on" \
+              "${RUNNER_OS}-${RUNNER_ARCH}"
+            exit 1 ;;
+        esac
+        name="gh_${gh_version}_linux_${arch}"
+        tarball="${RUNNER_TEMP}/${name}.tar.gz"
+        curl -fsSL -o "${tarball}" \
+          "https://github.com/cli/cli/releases/download/v${gh_version}/${name}.tar.gz"
+        echo "${sha256}  ${tarball}" | sha256sum -c -
+        tar -xzf "${tarball}" -C "${RUNNER_TEMP}"
+        PATH="${RUNNER_TEMP}/${name}/bin" >> "${GITHUB_PATH}"
+
+
     # Give information about findings as inline PR comments
     - name: Inline PR comments
       if: >-
@@ -232,19 +266,45 @@ runs:
         SARIF_DIR: ${{ steps.scan.outputs.sarif-dir }}
       run: |
         set -uo pipefail
-        jq -c '.runs[]?.results[]?
+        marker='<!-- reposcan-inline -->'
+
+        # Inline comments already on the PR. Keep the ones this step posted,
+        # as [file, line, text]. Outdated comments have no line number, so
+        # they never match a finding.
+        comments="${RUNNER_TEMP}/reposcan-inline-comments.json"
+        existing="${RUNNER_TEMP}/reposcan-inline-existing.txt"
+        if ! gh api --paginate "repos/${GH_REPO}/pulls/${PR_NUMBER}/comments" |
+          jq -s 'add // []' > "${comments}"; then
+          echo "::warning::could not list existing PR comments; may duplicate"
+          echo "[]" > "${comments}"
+        fi
+        jq -c --arg marker "${marker}" '.[]
+          | select(.body | startswith($marker))
+          | [.path, .line, (.body | gsub("\r"; "") | sub("\\s+$"; ""))]' \
+          "${comments}" > "${existing}"
+
+        jq -c --arg marker "${marker}" '.runs[]?.results[]?
           | {path: .locations[0].physicalLocation.artifactLocation.uri,
              line: .locations[0].physicalLocation.region.startLine,
-             body: .message.text}
+             body: ($marker + "\n**" + (.level // "warning") + "** - rule `"
+                    + (.ruleId // "unknown") + "`\n\n" + (.message.text // ""))}
           | select(.path and .line)' "${SARIF_DIR}"/*.sarif |
         while read -r finding; do
           path=$(jq -r .path <<< "${finding}")
           line=$(jq -r .line <<< "${finding}")
           body=$(jq -r .body <<< "${finding}")
+          key=$(jq -c '[.path, .line, (.body | gsub("\r"; "") | sub("\\s+$"; ""))]' <<< "${finding}")
+
+          # Already commented on this file, line and text: skip it
+          if grep -Fxq -- "${key}" "${existing}"; then
+            continue
+          fi
+
           gh api --method POST "repos/${GH_REPO}/pulls/${PR_NUMBER}/comments" \
             -f body="${body}" -f commit_id="${HEAD_SHA}" -f path="${path}" \
             -F line="${line}" -f side=RIGHT > /dev/null \
             || echo "::warning::could not comment on ${path}:${line}"
+          echo "${key}" >> "${existing}"
         done
     
     # Upload results to the repository's code-scanning pane.
@@ -271,29 +331,6 @@ runs:
         SUMMARY: ${{ steps.scan.outputs.summary-file }}
       run: |
         set -euo pipefail
-
-        # Don't depend on the runner's gh; always use this exact version
-        gh_version=2.69.0
-        # verify: https://github.com/cli/cli/releases/download/v2.69.0/gh_2.69.0_checksums.txt
-        case "${RUNNER_OS}-${RUNNER_ARCH}" in
-          Linux-X64)
-            arch=amd64
-            sha256=6e3079e1220920eb61b9e8b68093f6e84b6fb0676ac7da3716689421134c7cff ;;
-          Linux-ARM64)
-            arch=arm64
-            sha256=b910b612ad001c2bce19f1cfab6c97af5afb9038abb815bbc667920901281216 ;;
-          *)
-            echo "::warning::cannot install gh ${gh_version} to comment on" \
-              "${RUNNER_OS}-${RUNNER_ARCH}"
-            exit 1 ;;
-        esac
-        name="gh_${gh_version}_linux_${arch}"
-        tarball="${RUNNER_TEMP}/${name}.tar.gz"
-        curl -fsSL -o "${tarball}" \
-          "https://github.com/cli/cli/releases/download/v${gh_version}/${name}.tar.gz"
-        echo "${sha256}  ${tarball}" | sha256sum -c -
-        tar -xzf "${tarball}" -C "${RUNNER_TEMP}"
-        PATH="${RUNNER_TEMP}/${name}/bin:${PATH}"
 
         # Identify our comment with a marker so we don't edit another workflow's comment(s)
         marker='<!-- reposcan-summary -->'
