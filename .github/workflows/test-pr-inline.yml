@@ -1,0 +1,155 @@
+name: test-pr-inline
+
+# Inline comments must land on the finding's line with its rule and level,
+# and must not be duplicated when the action runs again on the same PR.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/test-pr-inline.yml
+      - action.yml
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: test-pr-inline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-inline:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      MARKER: "<!-- reposcan-inline -->"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      # GitHub only allows inline comments on lines in the PR diff, so plant a
+      # fake secret on the first added line of a changed file (not action.yml).
+      - name: Plant a fake secret on a PR diff line
+        id: plant
+        run: |
+          set -euo pipefail
+
+          # Find one line in one file that was modified in this PR
+          # As that is where we can plant a fake secret
+          gh api --paginate "repos/${GH_REPO}/pulls/${PR_NUMBER}/files" |
+            jq -s 'add' > "${RUNNER_TEMP}/pr-files.json"
+          file="$(jq -r '[.[] | select(.status != "removed" and .filename != "action.yml"
+            and .additions > 0 and .patch != null)][0].filename // empty' \
+            "${RUNNER_TEMP}/pr-files.json")"
+          if [ -z "${file}" ]; then
+            echo "::notice::no added line outside action.yml to test; skipping"
+            echo "planted=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          line="$(jq -r --arg f "${file}" '.[] | select(.filename == $f) | .patch' \
+            "${RUNNER_TEMP}/pr-files.json" | awk '
+              /^@@/  { match($0, /\+[0-9]+/); n = substr($0, RSTART + 1, RLENGTH - 1) + 0; next }
+              /^\\/  { next }
+              /^-/   { next }
+              /^\+/  { if (!found) print n; found = 1; next }
+                     { n++ }')"
+
+          # Split so scanners don't flag this workflow file itself
+          key_id="AKIA5B7Q2X""LMN3PQRSTU"
+          secret="aBcD1eFgH2iJkL3mNoP4""qRsT5uVwX6yZ7A8bC9dE"
+          sed -i "${line}s|.*|AWS_ACCESS_KEY_ID=${key_id} AWS_SECRET_ACCESS_KEY=${secret}|" "${file}"
+          git -c user.email=test@example.com -c user.name=test commit -qam "plant fake secret"
+
+          {
+            echo "planted=true"
+            echo "file=${file}"
+            echo "line=${line}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Run the action (first time)
+        if: steps.plant.outputs.planted == 'true'
+        uses: ./
+        with:
+          code-scanning: false
+          pr-inline: true
+          fail-on: none
+          secrets: true
+          sast: false
+          iac: false
+          workflow: false
+          sca: false
+          artifact-name: reposcan-results-first
+
+      - name: Check inline comment was posted
+        id: check
+        if: steps.plant.outputs.planted == 'true'
+        env:
+          FILE: ${{ steps.plant.outputs.file }}
+          LINE: ${{ steps.plant.outputs.line }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GH_REPO}/pulls/${PR_NUMBER}/comments" |
+            jq -s 'add // []' > "${RUNNER_TEMP}/comments.json"
+
+          count="$(jq --arg f "${FILE}" --argjson l "${LINE}" --arg m "${MARKER}" '
+            [.[] | select(.path == $f and .line == $l
+                          and (.body | startswith($m))
+                          and (.body | contains("level - warning | rule - `AWS`")))]
+            | length' "${RUNNER_TEMP}/comments.json")"
+
+          if [ "${count}" = "0" ]; then
+            echo "::error::expected inline comment not found at ${FILE}:${LINE}"
+            exit 1
+          fi
+          echo "count=${count}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run the action (second time, to test deduplication)
+        if: steps.plant.outputs.planted == 'true'
+        uses: ./
+        with:
+          code-scanning: false
+          pr-inline: true
+          fail-on: none
+          secrets: true
+          sast: false
+          iac: false
+          workflow: false
+          sca: false
+          artifact-name: reposcan-results-second
+
+      - name: Check no duplicate comment was posted
+        if: steps.plant.outputs.planted == 'true'
+        env:
+          FILE: ${{ steps.plant.outputs.file }}
+          LINE: ${{ steps.plant.outputs.line }}
+          BEFORE: ${{ steps.check.outputs.count }}
+        run: |
+          set -euo pipefail
+          after="$(gh api --paginate "repos/${GH_REPO}/pulls/${PR_NUMBER}/comments" |
+            jq -s --arg f "${FILE}" --argjson l "${LINE}" --arg m "${MARKER}" '
+              (add // []) | [.[] | select(.path == $f and .line == $l and (.body | startswith($m)))]
+              | length')"
+          if [ "${after}" != "${BEFORE}" ]; then
+            echo "::error::comments at ${FILE}:${LINE} changed from ${BEFORE} to ${after}"
+            exit 1
+          fi
+
+      - name: Clean up test inline comments
+        if: always() && steps.plant.outputs.planted == 'true'
+        env:
+          FILE: ${{ steps.plant.outputs.file }}
+          LINE: ${{ steps.plant.outputs.line }}
+        run: |
+          gh api --paginate "repos/${GH_REPO}/pulls/${PR_NUMBER}/comments" |
+            jq -s -r --arg f "${FILE}" --argjson l "${LINE}" --arg m "${MARKER}" '
+              (add // [])[] | select(.path == $f and .line == $l and (.body | startswith($m))) | .id' |
+          while read -r id; do
+            gh api --method DELETE "repos/${GH_REPO}/pulls/comments/${id}" \
+              || echo "::warning::could not delete comment ${id}"
+          done

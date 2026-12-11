@@ -247,7 +247,7 @@ runs:
           "https://github.com/cli/cli/releases/download/v${gh_version}/${name}.tar.gz"
         echo "${sha256}  ${tarball}" | sha256sum -c -
         tar -xzf "${tarball}" -C "${RUNNER_TEMP}"
-        PATH="${RUNNER_TEMP}/${name}/bin" >> "${GITHUB_PATH}"
+        echo "${RUNNER_TEMP}/${name}/bin" >> "${GITHUB_PATH}"
 
 
     # Give information about findings as inline PR comments
