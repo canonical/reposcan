@@ -20,6 +20,9 @@
 - The GitHub Action no longer overwrites PR comments left by other workflows.
 - The GitHub Action no longer posts a new PR comment on every run when the
   runner's `gh` is old. It now installs a pinned `gh` 2.69.0.
+- `reposcan` no longer crashes on non-UTF-8 command output.
+- The Trivy SBOM invocation now overrides `scanners`, so an in-repo `trivy.yaml`
+  cannot toggle vulnerability scans during a `reposcan sbom` invocation.
 
 ## 0.2.0 - 2026-08-28
 
