@@ -13,6 +13,8 @@ Open a pull request on `main` that:
    and adds a new, empty `## Unreleased` above it.
 1. Sets `version` in `pyproject.toml` to the new version.
 
+Once the PR is merged, CI will tag the commit on `main` as `v<version>`.
+
 ## How-to: run the CI tests locally
 
 ### Install tox
