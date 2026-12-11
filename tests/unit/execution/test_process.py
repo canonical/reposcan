@@ -69,4 +69,4 @@ def test_non_utf8_process_output_capture() -> None:
     program = "import sys; sys.stdout.buffer.write(b'a\\xcbb\\n')"
     result = run_process([sys.executable, "-c", program])
     assert isinstance(result, ExecResult)
-    assert result.stdout == "a�b\n"
+    assert result.stdout == "a\ufffdb\n"
