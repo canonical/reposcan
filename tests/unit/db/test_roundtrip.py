@@ -219,7 +219,7 @@ def test_a_database_of_another_schema_version_is_refused_not_misread() -> None:
         connection.close()
         failure = write.analysis(path, _with(_analysis(), _findings_scan()))
         assert isinstance(failure, Failure)
-        assert "version 99" in failure.reason
+        assert "version 99.0" in failure.reason
         assert read.artifacts(path) == []
         assert read.analyses(path) == []
         assert read.projects(path) == []

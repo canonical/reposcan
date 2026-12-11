@@ -12,9 +12,9 @@ reposcan.
 
 from pathlib import Path
 
-from reposcan.db.sqlite import Session, TableSchema, read_version
+from reposcan.db.sqlite import SchemaVersion, Session, TableSchema, read_version
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = SchemaVersion(1, 0)
 
 PROJECT = TableSchema(
     name="project",
@@ -456,7 +456,7 @@ def unusable(path: str) -> str | None:
     version = read_version(path)
     if version is None:
         return f"{path} is not a sqlite database" if Path(path).exists() else None
-    if version in (0, SCHEMA_VERSION):
+    if version in (SchemaVersion(0, 0), SCHEMA_VERSION):
         return None
     return (
         f"{path} is a version {version} reposcan database; "
