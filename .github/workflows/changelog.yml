@@ -11,12 +11,12 @@ jobs:
   changelog:
     runs-on: ubuntu-latest
     steps:
+      # Both steps compare HEAD (the PR's test merge commit) with HEAD^1 (main).
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 2
           persist-credentials: false
 
-      # HEAD is the PR's test merge commit, and its first parent is main.
       - name: Require a CHANGELOG.md entry for user-facing changes
         run: |
           changed=$(git diff --name-only HEAD^1 HEAD)
@@ -28,3 +28,56 @@ jobs:
             echo "::error::Changes to src/ or action.yml need an entry in CHANGELOG.md."
             exit 1
           fi
+
+      - name: Require pyproject's version and CHANGELOG.md to stay synced
+        shell: python
+        run: |
+          import subprocess
+          import sys
+          import tomllib
+
+
+          def read_from_main(path):
+              result = subprocess.run(
+                  ["git", "show", f"HEAD^1:{path}"], capture_output=True, text=True
+              )
+              return result.stdout
+
+
+          def list_sections(changelog):
+              sections = set()
+              for line in changelog.splitlines():
+                  if line.startswith("## ") and line != "## Unreleased":
+                      sections.add(line.split()[1])
+              return sections
+
+
+          old_pyproject = read_from_main("pyproject.toml")
+          old_changelog = read_from_main("CHANGELOG.md")
+
+          old_version = tomllib.loads(old_pyproject)["project"]["version"]
+          old_sections = list_sections(old_changelog)
+
+          with open("pyproject.toml", "rb") as f:
+              current_version = tomllib.load(f)["project"]["version"]
+
+          with open("CHANGELOG.md") as f:
+              current_sections = list_sections(f.read())
+
+          added_sections = current_sections - old_sections
+
+          if current_version == old_version:
+              if added_sections:
+                  print(
+                      "::error::CHANGELOG.md adds a section for "
+                      f"{', '.join(sorted(added_sections))},"
+                      f" but the version is still {current_version}."
+                  )
+                  sys.exit(1)
+              print(f"No changelog section needed: the version is still {current_version}.")
+          elif added_sections != {current_version}:
+              print(
+                  f"::error::The version changed to {current_version}. CHANGELOG.md must add a"
+                  f" '## {current_version} - <date>' section."
+              )
+              sys.exit(1)
