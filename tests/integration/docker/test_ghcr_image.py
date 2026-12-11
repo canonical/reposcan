@@ -8,8 +8,6 @@ Docker-only: LXD cannot pull, and the local backend has no image.
 
 import logging
 
-import pytest
-
 from reposcan.backends import DockerBackend
 from reposcan.execution.process import ExecResult, Failure
 from reposcan.image.remote import CANONICAL_REF, ensure_pulled
@@ -30,10 +28,9 @@ def test_ghcr_image_is_pullable_and_runs_its_tools() -> None:
 
     logger.info("pulling the ghcr image %s", CANONICAL_REF)
     reference = ensure_pulled(puller, CANONICAL_REF)
-    if isinstance(reference, Failure):
-        pytest.fail(
-            f"could not pull the ghcr image {CANONICAL_REF}: {reference.reason}"
-        )
+    assert not isinstance(reference, Failure), (
+        f"could not pull the ghcr image {CANONICAL_REF}: {reference.reason}"
+    )
 
     assert isinstance(reference, str)
     ctx = backend.context(reference)
