@@ -19,6 +19,8 @@ concurrency:
 
 jobs:
   pr-inline:
+    # Uncomment if: false below and comment line below that to turn off test
+    #if: false
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     env:
@@ -74,7 +76,7 @@ jobs:
 
       - name: Run the action (first time)
         if: steps.plant.outputs.planted == 'true'
-        uses: $/
+        uses: ./
         with:
           code-scanning: false
           pr-inline: true
@@ -111,7 +113,7 @@ jobs:
 
       - name: Run the action (second time, to test deduplication)
         if: steps.plant.outputs.planted == 'true'
-        uses: $/
+        uses: ./
         with:
           code-scanning: false
           pr-inline: true

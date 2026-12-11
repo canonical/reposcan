@@ -6,6 +6,7 @@
 
 - The GitHub Action takes an `artifact-name` input for the results artifact.
 - The secrets scan takes `--all-refs` to scan the commits of every git ref.
+- The GitHub Action takes a `pr-inline` input to post findings as inline PR comments.
 
 ### Changed
 
