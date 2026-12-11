@@ -218,6 +218,7 @@ runs:
 
     # Pin gh so both the PR-comment steps don't depend on the runner's copy
     - name: Install gh
+      id: install_gh
       if: >-
         github.event_name == 'pull_request'
         && (inputs.pr-comment == 'true' || inputs.pr-inline == 'true')
@@ -247,7 +248,7 @@ runs:
           "https://github.com/cli/cli/releases/download/v${gh_version}/${name}.tar.gz"
         echo "${sha256}  ${tarball}" | sha256sum -c -
         tar -xzf "${tarball}" -C "${RUNNER_TEMP}"
-        echo "${RUNNER_TEMP}/${name}/bin" >> "${GITHUB_PATH}"
+        echo "gh-bin=${RUNNER_TEMP}/${name}/bin" >> "${GITHUB_OUTPUT}"
 
 
     # Give information about findings as inline PR comments
@@ -259,6 +260,7 @@ runs:
       continue-on-error: true
       shell: bash
       env:
+        GH_BIN: ${{ steps.install-gh.outputs.gh-bin }}
         GH_TOKEN: ${{ inputs.token }}
         GH_REPO: ${{ github.repository }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -266,6 +268,7 @@ runs:
         SARIF_DIR: ${{ steps.scan.outputs.sarif-dir }}
       run: |
         set -uo pipefail
+        if [ -n "${GH_BIN}" ]; then PATH="${GH_BIN}:${PATH}"; fi
         marker='<!-- reposcan-inline -->'
 
         # Inline comments already on the PR. Keep the ones this step posted,
@@ -325,12 +328,14 @@ runs:
       continue-on-error: true
       shell: bash
       env:
+        GH_BIN: ${{ steps.install-gh.outputs.gh-bin }}
         GH_TOKEN: ${{ inputs.token }}
         GH_REPO: ${{ github.repository }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         SUMMARY: ${{ steps.scan.outputs.summary-file }}
       run: |
         set -euo pipefail
+        if [ -n "${GH_BIN}" ]; then PATH="${GH_BIN}:${PATH}"; fi
 
         # Identify our comment with a marker so we don't edit another workflow's comment(s)
         marker='<!-- reposcan-summary -->'
