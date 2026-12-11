@@ -22,6 +22,9 @@
 - `reposcan` no longer crashes on non-UTF-8 command output.
 - The Trivy SBOM invocation now overrides `scanners`, so an in-repo `trivy.yaml`
   cannot toggle vulnerability scans during a `reposcan sbom` invocation.
+- cdxgen no longer discards its whole SBOM when one dependency extractor fails.
+  Its secure mode turned on `--fail-on-error`; the SBOM scan now passes
+  `--no-fail-on-error`.
 
 ## 0.2.0 - 2026-08-28
 

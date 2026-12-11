@@ -62,6 +62,17 @@ def test_dev_dependencies_are_excluded_by_default() -> None:
     assert "--required-only" in by_tool["cdxgen"].args  # cdxgen otherwise includes dev
 
 
+def test_cdxgen_keeps_partial_output_when_an_extractor_fails() -> None:
+    # CDXGEN_SECURE_MODE defaults --fail-on-error to true, which discards the whole
+    # BOM when any one extractor fails. The invocation must override it.
+    cdxgen = next(
+        i for i in SbomScan().invocations(_NO_CTX, "/x") if i.tool == "cdxgen"
+    )
+    assert (cdxgen.env or {}).get("CDXGEN_SECURE_MODE") == "true"
+    assert "--no-fail-on-error" in cdxgen.args
+    assert "--fail-on-error" not in cdxgen.args
+
+
 def test_parse_drops_the_scanned_root_component() -> None:
     # Directory scans list a component named "." (or "./") for the scanned root; it is
     # the source, not a dependency, so parse drops it while keeping real packages.
