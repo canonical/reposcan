@@ -29,6 +29,11 @@ inputs:
       Post the results summary as a pull-request comment (on pull_request events
       only). Needs the token's 'pull-requests: write' permission.
     default: "false"
+  pr-inline:
+    description: >-
+      Post each finding as an inline pull-request comment (on pull_request events
+      only). Needs the token's 'pull-requests: write' permission.
+    default: "false"
   artifact-name:
     description: >-
       Name for the job artifact holding the SARIF/CycloneDX outputs and per-scan
@@ -211,28 +216,14 @@ runs:
           echo "should-fail=${should_fail}"
         } >> "${GITHUB_OUTPUT}"
 
-    # Upload results to the repository's code-scanning pane.
-    - name: Upload SARIF to code scanning
-      if: inputs.code-scanning == 'true' && steps.scan.outputs.sarif-present == 'true'
-      continue-on-error: true
-      uses: github/codeql-action/upload-sarif@4c0873ef8656cb3c50b3f42fb63bc1ade0cfa827  # v4
-      with:
-        sarif_file: ${{ steps.scan.outputs.sarif-dir }}
-        token: ${{ inputs.token }}
-
-    # Write results to a pull request comment, on pull_request runs.
-    - name: Comment on the pull request
+    # Pin gh so both the PR-comment steps don't depend on the runner's copy
+    - name: Install gh
+      id: install-gh
       if: >-
-        inputs.pr-comment == 'true'
-        && github.event_name == 'pull_request'
-        && steps.scan.outputs.summary-file != ''
+        github.event_name == 'pull_request'
+        && (inputs.pr-comment == 'true' || inputs.pr-inline == 'true')
       continue-on-error: true
       shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.token }}
-        GH_REPO: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event.pull_request.number }}
-        SUMMARY: ${{ steps.scan.outputs.summary-file }}
       run: |
         set -euo pipefail
 
@@ -257,7 +248,94 @@ runs:
           "https://github.com/cli/cli/releases/download/v${gh_version}/${name}.tar.gz"
         echo "${sha256}  ${tarball}" | sha256sum -c -
         tar -xzf "${tarball}" -C "${RUNNER_TEMP}"
-        PATH="${RUNNER_TEMP}/${name}/bin:${PATH}"
+        echo "gh-bin=${RUNNER_TEMP}/${name}/bin" >> "${GITHUB_OUTPUT}"
+
+
+    # Give information about findings as inline PR comments
+    - name: Inline PR comments
+      if: >-
+        inputs.pr-inline == 'true'
+        && github.event_name == 'pull_request'
+        && steps.scan.outputs.sarif-present == 'true'
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_BIN: ${{ steps.install-gh.outputs.gh-bin }}
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        SARIF_DIR: ${{ steps.scan.outputs.sarif-dir }}
+      run: |
+        set -uo pipefail
+        if [ -n "${GH_BIN}" ]; then PATH="${GH_BIN}:${PATH}"; fi
+        marker='<!-- reposcan-inline -->'
+
+        # Inline comments already on the PR. Keep the ones this step posted,
+        # as [file, line, text]. Outdated comments have no line number, so
+        # they never match a finding.
+        comments="${RUNNER_TEMP}/reposcan-inline-comments.json"
+        existing="${RUNNER_TEMP}/reposcan-inline-existing.txt"
+        if ! gh api --paginate "repos/${GH_REPO}/pulls/${PR_NUMBER}/comments" |
+          jq -s 'add // []' > "${comments}"; then
+          echo "::warning::could not list existing PR comments; may duplicate"
+          echo "[]" > "${comments}"
+        fi
+        jq -c --arg marker "${marker}" '.[]
+          | select(.body | startswith($marker))
+          | [.path, .line, (.body | gsub("\r"; "") | sub("\\s+$"; ""))]' \
+          "${comments}" > "${existing}"
+
+        jq -c --arg marker "${marker}" '.runs[]?.results[]?
+          | {path: .locations[0].physicalLocation.artifactLocation.uri,
+             line: .locations[0].physicalLocation.region.startLine,
+             body: ($marker + "\n" + "level - " + (.level // "unknown") + " | rule - `"
+                    + (.ruleId // "unknown") + "`\n\n" + (.message.text // ""))}
+          | select(.path and .line)' "${SARIF_DIR}"/*.sarif |
+        while read -r finding; do
+          path=$(jq -r .path <<< "${finding}")
+          line=$(jq -r .line <<< "${finding}")
+          body=$(jq -r .body <<< "${finding}")
+          key=$(jq -c '[.path, .line, (.body | gsub("\r"; "") | sub("\\s+$"; ""))]' <<< "${finding}")
+
+          # Already commented on this file, line and text: skip it
+          if grep -Fxq -- "${key}" "${existing}"; then
+            continue
+          fi
+
+          gh api --method POST "repos/${GH_REPO}/pulls/${PR_NUMBER}/comments" \
+            -f body="${body}" -f commit_id="${HEAD_SHA}" -f path="${path}" \
+            -F line="${line}" -f side=RIGHT > /dev/null \
+            || echo "::warning::could not comment on ${path}:${line}"
+          echo "${key}" >> "${existing}"
+        done
+    
+    # Upload results to the repository's code-scanning pane.
+    - name: Upload SARIF to code scanning
+      if: inputs.code-scanning == 'true' && steps.scan.outputs.sarif-present == 'true'
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@4c0873ef8656cb3c50b3f42fb63bc1ade0cfa827  # v4
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-dir }}
+        token: ${{ inputs.token }}
+
+    # Write results to a pull request comment, on pull_request runs.
+    - name: Comment on the pull request
+      if: >-
+        inputs.pr-comment == 'true'
+        && github.event_name == 'pull_request'
+        && steps.scan.outputs.summary-file != ''
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_BIN: ${{ steps.install-gh.outputs.gh-bin }}
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        SUMMARY: ${{ steps.scan.outputs.summary-file }}
+      run: |
+        set -euo pipefail
+        if [ -n "${GH_BIN}" ]; then PATH="${GH_BIN}:${PATH}"; fi
 
         # Identify our comment with a marker so we don't edit another workflow's comment(s)
         marker='<!-- reposcan-summary -->'
