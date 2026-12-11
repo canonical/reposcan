@@ -6,7 +6,8 @@ output into one report. It drives pinned, third-party tools across five scan
 types (secrets, static analysis, infrastructure-as-code, CI/CD workflows, and
 dependency vulnerabilities), and generates a software bill of materials.
 
-This documentation follows the four [Diataxis](https://diataxis.fr/) categories.
+This documentation (mostly) follows the four [Diataxis](https://diataxis.fr/)
+categories.
 
 ## Tutorials
 
@@ -46,3 +47,7 @@ The design and the reasoning behind it.
 
 The project overview and the bundled tools with their licenses are in the
 repository [README](../README.md).
+
+## Other
+
+[Contributing guidelines](contributing.md).

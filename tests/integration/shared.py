@@ -1,31 +1,7 @@
 # Copyright 2026 Canonical Ltd.
 # See LICENSE file for licensing details.
 
-"""Integration tests: build the real tool image and invoke every tool in it.
-
-For each container backend (docker, lxd), force a real, hash-verified build of the tool
-image, then run every tool through the real, unpatched `exec` with a
-version probe, checking the pinned version appears in its output. This exercises the
-whole path end to end: image creation and every tool invocation.
-
-Excluded from the default unit run; invoke explicitly:
-
-    tox run -f integration      (across the py310/py312/py314 matrix)
-    OR
-    tox run -e integration-py310
-    OR
-    pytest tests/integration -s --log-cli-level=INFO
-
-Pass `--short` (e.g. `tox run -f integration -- --short`) to reuse an existing
-tool image when it still verifies instead of forcing a rebuild, which skips the
-slow LXD image build on re-runs.
-
-Skipped when a backend is unavailable. Slow: the image build downloads and installs
-every tool, so the first run per backend can take several minutes. The build output
-streams live to the console (-s keeps pytest from capturing it) and each tool
-invocation is logged at INFO (--log-cli-level=INFO), so the run narrates itself
-instead of sitting silent; the tox integration envs set both.
-"""
+"""Shared utils for the docker and lxd integration tests."""
 
 import io
 import logging
@@ -39,18 +15,17 @@ from contextlib import (
     redirect_stdout,
 )
 
-import pytest
-
 from reposcan.actions.exec import execute
-from reposcan.backends import ContainerBackend, DockerBackend, LxdBackend
+from reposcan.backends import ContainerBackend
 from reposcan.execution.context import ExecutionContext
-from reposcan.execution.process import Failure
+from reposcan.execution.process import ExecResult, Failure
 from reposcan.image.build_spec import build_spec
 from reposcan.image.builder import ensure_image
 from reposcan.tools.install import current_platform
 from reposcan.tools.registry import TOOLS
 
 logger = logging.getLogger(__name__)
+
 
 # The command that makes each tool print its version. The expected result is the tool's
 # pinned version from the registry, so the fixture can't drift from what is installed.
@@ -66,6 +41,35 @@ _VERSION_PROBE = {
     "cdxgen": ["--version"],
     "govulncheck": ["-version"],
 }
+
+
+def exercise_lifecycle(ctx: ExecutionContext) -> None:
+    """Test execution context lifecycle.
+
+    Run a series of commands in an already-started context and check that:
+     - they execute inside an ubuntu:26.04 container
+     - cwd, env, and exit-code are honored.
+    """
+    # Runs in the ubuntu:26.04 image, not on the host.
+    os_release = ctx.run(["cat", "/etc/os-release"])
+    assert isinstance(os_release, ExecResult), os_release
+    assert os_release.ok
+    assert 'VERSION_ID="26.04"' in os_release.stdout
+
+    # The command's exit code is propagated.
+    exit_code = ctx.run(["sh", "-c", "exit 7"])
+    assert isinstance(exit_code, ExecResult), exit_code
+    assert exit_code.exit_code == 7
+
+    # Per-command env reaches the container.
+    env = ctx.run(["sh", "-c", "echo $REPOSCAN_IT"], env={"REPOSCAN_IT": "present"})
+    assert isinstance(env, ExecResult), env
+    assert env.stdout.strip() == "present"
+
+    # cwd is honored.
+    cwd = ctx.run(["pwd"], cwd="/tmp")
+    assert isinstance(cwd, ExecResult), cwd
+    assert cwd.stdout.strip() == "/tmp"
 
 
 @contextmanager
@@ -90,13 +94,19 @@ def _invoke(ctx: ExecutionContext, name: str, args: list[str]) -> tuple[int, str
     return code, out.getvalue() + err.getvalue()
 
 
-def _probe_every_tool_in(
+def probe_every_tool_in(
     backend: ContainerBackend, *, force_rebuild: bool = False
 ) -> None:
+    """Ensure the tool image exists in `backend` and invoke every tool in it.
+
+    Reuse an image that still verifies unless `force_rebuild` is set. Then run every
+    tool through the real, unpatched `exec` with a version probe and check that the
+    pinned version appears in its output.
+
+    The first build downloads and installs every tool and can take several minutes.
+    """
     availability = backend.availability()
-    if not availability.ok:
-        logger.warning(availability.reason)
-        pytest.skip(f"{backend.name} unavailable: {availability.reason}")
+    assert availability.ok, f"{backend.name} unavailable: {availability.reason}"
     assert set(_VERSION_PROBE) == set(TOOLS)  # probe table matches the tool set
 
     builder = backend.image_builder()
@@ -120,13 +130,3 @@ def _probe_every_tool_in(
                 logger.info("[%s] %s -> %s OK", backend.name, name, TOOLS[name].version)
         finally:
             ctx.stop()
-
-
-def test_every_tool_runs_in_the_docker_image(request: pytest.FixtureRequest) -> None:
-    short = bool(request.config.getoption("--short"))
-    _probe_every_tool_in(DockerBackend(), force_rebuild=not short)
-
-
-def test_every_tool_runs_in_the_lxd_image(request: pytest.FixtureRequest) -> None:
-    short = bool(request.config.getoption("--short"))
-    _probe_every_tool_in(LxdBackend(), force_rebuild=not short)

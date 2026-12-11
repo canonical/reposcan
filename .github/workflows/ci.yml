@@ -19,18 +19,38 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        env: [unit-py310, unit-py312, unit-py314, lint, type]
+        env:
+          - unit-py310
+          - unit-py312
+          - unit-py314
+          - lint
+          - type
+          - integration-docker-py310
+          - integration-docker-py312
+          - integration-docker-py314
+          - integration-lxd-py310
+          - integration-lxd-py312
+          - integration-lxd-py314
+          - integration-local-py310
+          - integration-local-py312
+          - integration-local-py314
+          - scans
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
+      - if: startsWith(matrix.env, 'integration-lxd-')
+        uses: canonical/setup-lxd@8c6a87bfb56aa48f3fb9b830baa18562d8bfd4ee # v1
+
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           enable-cache: false
+          activate-environment: true
       # tox-uv provisions the interpreters through uv, so no actions/setup-python.
       - run: uv python install 3.10 3.12 3.14
-      - run: uvx --with tox-uv tox run -e ${{ matrix.env }}
+      - run: uv pip install --require-hashes -r requirements/dev.txt
+      - run: tox run -e ${{ matrix.env }}
 
   workflow-lint:
     runs-on: ubuntu-latest
@@ -52,31 +72,3 @@ jobs:
           echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -
           tar -xzf actionlint.tar.gz actionlint
           ./actionlint -color
-
-  integration:
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [docker, lxd]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - if: matrix.backend == 'lxd'
-        uses: canonical/setup-lxd@8c6a87bfb56aa48f3fb9b830baa18562d8bfd4ee # v1
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
-      - run: uv python install 3.10
-      - run: uvx --with tox-uv tox run -e integration-py310 -- -k ${{ matrix.backend }}
-
-  scans:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
-      - run: uv python install 3.10
-      - run: uvx --with tox-uv tox run -e scans
