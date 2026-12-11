@@ -1,0 +1,33 @@
+# Contributing
+
+## Running the tests
+
+### Install tox
+
+The tests, lint, and type checks run through `tox` and its `tox-uv` plugin.
+Install them from the `requirements/dev.txt` lockfile:
+
+```
+uv venv
+source .venv/bin/activate
+uv pip install --require-hashes -r requirements/dev.txt
+```
+
+`--require-hashes` causes the install to fail if any package in the file is
+missing a hash. We recommend NOT using `uvx` and `uv tool install`, as they
+ignore the hashes.
+
+### Run the checks
+
+Run `tox list` to see the defined test environments.
+
+Run `tox` to run the default test environments.
+
+Run `tox run -e <name>` to run a specific test environment.
+
+### Update a lockfile
+
+Each `requirements/*.txt` is compiled from the `.in` file with the same name. To
+add a dependency, edit the `.in` file and rerun the command at the top of the
+`.txt` file. Add `--upgrade` to that command to update the pins to the latest
+available versions.
