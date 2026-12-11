@@ -124,6 +124,19 @@ class SarifResult:
         return []
 
     @property
+    def suppressed(self) -> bool:
+        """Whether the finding is suppressed.
+
+        A suppression entry without a status is counted as accepted. The SARIF standard
+        does not specify a default.
+        """
+        suppressions = self.result.get("suppressions") or []
+        return bool(suppressions) and all(
+            suppression.get("status", "accepted") == "accepted"
+            for suppression in suppressions
+        )
+
+    @property
     def key(self) -> tuple[str, str, int]:
         """A dedup key: the finding's rule and primary location."""
         return (self.rule_id, self.uri, self.line)
@@ -198,9 +211,12 @@ class SarifRun:
             return self.run
         return {**self.run, "invocations": invocations}
 
-    def results(self) -> list[SarifResult]:
-        """The run's findings, each as a SarifResult."""
-        return [SarifResult(result) for result in self.run.get("results", [])]
+    def results(self, *, include_suppressed: bool = False) -> list[SarifResult]:
+        """Retrieve the run's results."""
+        findings = [SarifResult(result) for result in self.run.get("results", [])]
+        if include_suppressed:
+            return findings
+        return [finding for finding in findings if not finding.suppressed]
 
     @property
     def rules(self) -> list[dict[str, Any]]:
@@ -287,16 +303,22 @@ class SarifDocument:
         """The document's runs, each as a SarifRun."""
         return [SarifRun(run) for run in self.content.get("runs", [])]
 
-    def results(self) -> list[SarifResult]:
-        """Every finding as a SarifResult, flattened across all runs."""
-        return [result for run in self.runs() for result in run.results()]
+    def results(self, *, include_suppressed: bool = False) -> list[SarifResult]:
+        """Retrieve the results from every run as one flat list."""
+        return [
+            result
+            for run in self.runs()
+            for result in run.results(include_suppressed=include_suppressed)
+        ]
 
-    def count(self) -> int:
-        """The number of findings across every run."""
-        return len(self.results())
+    def count(self, *, include_suppressed: bool = False) -> int:
+        """Returns the total number of results across all runs."""
+        return len(self.results(include_suppressed=include_suppressed))
 
-    def rows(self) -> tuple[list[str], list[list[str]]]:
-        """A table of findings for presentation, most severe first."""
+    def rows(
+        self, *, include_suppressed: bool = False
+    ) -> tuple[list[str], list[list[str]]]:
+        """Generate a table of results for presentation, most severe first."""
         headers = ["LEVEL", "TOOL", "RULE", "LOCATION", "MESSAGE"]
         rows = [
             [
@@ -306,7 +328,7 @@ class SarifDocument:
                 finding.location,
                 finding.message,
             ]
-            for finding in self.results()
+            for finding in self.results(include_suppressed=include_suppressed)
         ]
         rows.sort(key=lambda row: _LEVEL_RANK.get(row[0], len(_LEVEL_RANK)))
         return headers, rows
@@ -364,11 +386,19 @@ def merge_runs(runs: Sequence[SarifRun]) -> SarifRun:
             rule_id = str(rule.get("id", ""))
             if rule_id and rule_id not in rules_by_id:
                 rules_by_id[rule_id] = rule
-        for finding in run.results():
+        for finding in run.results(include_suppressed=True):
             key = finding.key
             if key in by_key:
                 for scanner in finding.scanners:
                     _record_scanner(by_key[key], scanner)
+                # Suppressions from any tool are retained on a merged finding, meaning
+                # results found by multiple tools and suppressed by just one are
+                # considered suppressed
+                suppressions = finding.result.get("suppressions")
+                if suppressions:
+                    by_key[key].setdefault("suppressions", []).extend(
+                        copy.deepcopy(suppressions)
+                    )
                 continue
             copied = copy.deepcopy(finding.result)
             # ruleIndex points into one run's rule list; results also reference
@@ -444,7 +474,7 @@ def add_primarylocationlinehash(
     """
     # Counted per file, so a line repeated in two files still hashes to ":1" in each.
     occurrences: dict[tuple[str, str], int] = {}
-    for finding in run.results():
+    for finding in run.results(include_suppressed=True):
         if "primaryLocationLineHash" in finding.result.get("partialFingerprints", {}):
             continue
         content = (

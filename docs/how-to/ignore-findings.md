@@ -13,7 +13,7 @@ underlying tools has its own methods for configuring false positive
 suppression(s).
 
 For example, zizmor (part of the `workflow` scan) reads `.github/zizmor.yml` and
-honours inline `# zizmor: ignore[<rule>]` comments. To stop it flagging an
+honours inline `# zizmor: ignore[<rule>]` comments. To stop it from flagging an
 unpinned reference to a first-party action, either set a policy in config:
 
 ```yaml
@@ -34,6 +34,11 @@ or annotate the line:
 Other tools have their own conventions: semgrep honours `# nosemgrep`, checkov
 `# checkov:skip=<id>`, and trufflehog a `# trufflehog:ignore` comment on the
 finding's line.
+
+Some tools report suppressed findings instead of omitting them. For example,
+semgrep SARIF output includes findings ignored by `# nosemgrep` with a
+suppression annotation. reposcan retains suppressed findings, but ignores them
+for table output and `--fail-on`.
 
 ## reposcan ignorefile
 

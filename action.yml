@@ -178,7 +178,12 @@ runs:
             continue
           fi
 
-          n=$(jq '[.runs[]?.results[]?] | length' "${out}")
+          # Count unsuppressed findings (results where the suppressions array does not
+          # exist, or at least one suppression has a status other than accepted)
+          n=$(jq '[.runs[]?.results[]?
+                   | select(.suppressions | length == 0
+                            or any((.status // "accepted") != "accepted"))]
+                  | length' "${out}")
           total=$((total + n))
           if [ "${rc}" = "3" ]; then
             issue_found=1

@@ -155,7 +155,7 @@ def apply(
     removed = 0
     for run in runs:
         kept = []
-        for finding in run.results():
+        for finding in run.results(include_suppressed=True):
             if any(rule.matches(finding, root) for rule in rules):
                 removed += 1
             else:

@@ -79,6 +79,15 @@ def test_fail_on_exits_only_for_findings_at_or_above_the_level() -> None:
         assert exit_code == exit_code
 
 
+def test_suppressed_findings_dont_affect_exit_code() -> None:
+    finding = sarif.SarifResult.build(
+        "R", "m", "f.py", 1, "semgrep", "/scan/x", level="error"
+    )
+    finding.result["suppressions"] = [{"kind": "inSource"}]
+    code, _ = _run(sarif.SarifRun.from_results("semgrep", "1.0", [finding]))
+    assert code == 0
+
+
 def test_format_json_overrides_the_stdout_table_default() -> None:
     code, out = _run(sarif_run(1), fmt=Format.JSON)
     assert code == 3

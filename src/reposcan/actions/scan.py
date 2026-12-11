@@ -246,4 +246,7 @@ class ScanCommand(Action):
                 for finding in report.results()
             )
             logger.info("scan complete: %d finding(s)", report.count())
+            num_suppressed = report.count(include_suppressed=True) - report.count()
+            if num_suppressed:
+                logger.info("%d additional finding(s) were suppressed", num_suppressed)
             return FINDINGS_EXIT_CODE if fails else 0
