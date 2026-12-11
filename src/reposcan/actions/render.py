@@ -56,6 +56,8 @@ def render(
     if isinstance(failure, Failure):
         logger.error(failure.reason)
         return 1
+    if isinstance(artifact, sarif.SarifDocument) and artifact.suppressed():
+        logger.info("%d suppressed finding(s) not shown", artifact.suppressed())
     return 0
 
 
