@@ -192,6 +192,23 @@ every package manager that claims it, so a directory holding both a
 implicit: every unlocked `package.json` directory is resolved, and the SBOM
 merge de-duplicates by package URL.
 
+When more than one tool reports the same package, the merged component is built
+from all of their records. Its name, group and version come from the first tool
+that reported it (trivy, then syft, then cdxgen), because tools split a name
+differently: cdxgen gives a Go module's path as a group and a name, while trivy
+and syft give it as the name alone. A later tool's other fields are merged in:
+
+- fields the earlier tools didn't report, such as a CPE, hashes, external
+  references or evidence, are filled in;
+- lists are unioned, with one hash per algorithm and one external reference per
+  type and URL;
+- objects are merged the same way, and where tools give different values for the
+  same scalar, the first tool's value is kept;
+- licenses, supplier, manufacturer, evidence identity and pedigree are each taken
+  whole from the first tool that reports them, so two tools' claims are never
+  spliced together. CycloneDX doesn't allow a license expression to be mixed with
+  license objects anyway.
+
 ## Coverage by ecosystem
 
 In the summaries below, "full graph" means transitive dependencies are captured,
