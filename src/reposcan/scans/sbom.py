@@ -40,7 +40,13 @@ class SbomScan(DependencyResolvingScan):
         """
         # by default, cdxgen includes development dependencies while trivy and syft
         # exclude them.
-        trivy_args = ["fs", "--skip-version-check", "--format", "cyclonedx"]
+        trivy_args = [
+            "fs",
+            '--scanners=""',  # ensure vuln scanners are NOT enabled for SBOM
+            "--skip-version-check",
+            "--format",
+            "cyclonedx",
+        ]
         syft_env = {
             # see https://github.com/anchore/syft/wiki/file-selection
             "SYFT_FILE_METADATA_SELECTION": "none",
