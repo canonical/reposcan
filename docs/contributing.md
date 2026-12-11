@@ -1,6 +1,21 @@
 # Contributing
 
-## Running the tests
+## Changelog
+
+Pull requests affecting `src/` or `action.yml` must update `CHANGELOG.md` to be
+merged into `main`.
+
+## How-to: release
+
+Open a pull request on `main` that:
+
+1. Renames `## Unreleased` in `CHANGELOG.md` to `## <version> - <YYYY-MM-DD>`
+   and adds a new, empty `## Unreleased` above it.
+1. Sets `version` in `pyproject.toml` to the new version.
+
+Once the PR is merged, CI will tag the commit on `main` as `v<version>`.
+
+## How-to: run the CI tests locally
 
 ### Install tox
 
