@@ -62,3 +62,11 @@ def test_streams_tee_output_live_while_still_capturing_and_reporting_failures() 
     # bad's reason is the captured stderr, even though it was also shown live.
     assert isinstance(bad, Failure) and "no such file" in bad.reason
     assert isinstance(slow, Failure) and slow.timed_out
+
+
+def test_non_utf8_process_output_capture() -> None:
+    """Ensure non-UTF-8 command output is captured and does not cause an Exception."""
+    program = "import sys; sys.stdout.buffer.write(b'a\\xcbb\\n')"
+    result = run_process([sys.executable, "-c", program])
+    assert isinstance(result, ExecResult)
+    assert result.stdout == "a\ufffdb\n"
