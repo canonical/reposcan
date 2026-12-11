@@ -218,7 +218,7 @@ runs:
 
     # Pin gh so both the PR-comment steps don't depend on the runner's copy
     - name: Install gh
-      id: install_gh
+      id: install-gh
       if: >-
         github.event_name == 'pull_request'
         && (inputs.pr-comment == 'true' || inputs.pr-inline == 'true')
