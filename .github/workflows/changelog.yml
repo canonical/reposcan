@@ -1,0 +1,30 @@
+name: changelog
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  changelog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # HEAD is the PR's test merge commit, and its first parent is main.
+      - name: Require a CHANGELOG.md entry for user-facing changes
+        run: |
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          if ! grep -q -e '^src/' -e '^action\.yml$' <<< "${changed}"; then
+            echo "No changelog entry needed: the PR doesn't change src/ or action.yml."
+            exit 0
+          fi
+          if ! grep -qx CHANGELOG.md <<< "${changed}"; then
+            echo "::error::Changes to src/ or action.yml need an entry in CHANGELOG.md."
+            exit 1
+          fi

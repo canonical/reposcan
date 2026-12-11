@@ -1,6 +1,11 @@
 # Contributing
 
-## Running the tests
+## Changelog
+
+Pull requests affecting `src/` or `action.yml` must update `CHANGELOG.md` to be
+merged into `main`. This is enforced with CI checks.
+
+## How-to: run the CI tests locally
 
 ### Install tox
 
