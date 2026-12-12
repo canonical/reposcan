@@ -61,7 +61,11 @@ trufflehog  SentryToken  src/reposcan/tools/locks/*.txt
 poutine  github_action_from_unverified_creator_used  .github/workflows/*.yml  "uses: trusted-org/"
 ```
 
-A finding is dropped if it matches a rule. Each rule has the following fields:
+A finding that matches an ignore rule is annotated as suppressed in the SARIF
+and database output. Suppressed findings do not impact `--fail-on`, finding
+summaries, GitHub Action summaries, etc.
+
+Each rule has the following fields:
 
 - `tool`: the scanner that reported the finding, as shown in the report. A glob
   with alternation: `*` matches any, `?` a single character, and `|` separates
@@ -72,9 +76,9 @@ A finding is dropped if it matches a rule. Each rule has the following fields:
 - `path-glob`: a repository-root-relative glob. `*` matches within one path
   segment, `**` across segments, and `?` matches a single character.
 - `content-regex` (optional): a regular expression matched against the offending
-  content. When given, the finding is dropped only if the regex also matches.
+  content. When given, the finding is suppressed only if the regex also matches.
   The content is the finding's line (or the whole file when it has no line). The
-  finding is kept if that content cannot be read.
+  finding isn't suppressed if that content cannot be read.
 
 Notes:
 

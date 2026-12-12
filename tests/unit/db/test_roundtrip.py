@@ -44,7 +44,7 @@ def _findings_scan() -> ScanRecord:
         "R1", "insecure hash function", "a.py", 3, "semgrep", "", "error"
     )
     result.result["partialFingerprints"] = {"primaryLocationLineHash": "deadbeef"}
-    result.result["suppressions"] = [{"kind": "inSource"}]
+    result.suppress("inSource")
     run = sarif.SarifRun.from_results("semgrep", "1.0", [result])
     run.set_automation_id("reposcan/sast/")
     invocations = [

@@ -83,7 +83,7 @@ def test_suppressed_findings_dont_affect_exit_code() -> None:
     finding = sarif.SarifResult.build(
         "R", "m", "f.py", 1, "semgrep", "/scan/x", level="error"
     )
-    finding.result["suppressions"] = [{"kind": "inSource"}]
+    finding.suppress("inSource")
     code, _ = _run(sarif.SarifRun.from_results("semgrep", "1.0", [finding]))
     assert code == 0
 

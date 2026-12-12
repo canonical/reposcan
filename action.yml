@@ -122,8 +122,9 @@ runs:
         results="${RUNNER_TEMP}/reposcan-results"
         sarif_dir="${results}/sarif"
         log_dir="${results}/logs"
-        rm -rf "${results}"
-        mkdir -p "${sarif_dir}" "${log_dir}"
+        upload_dir="${RUNNER_TEMP}/reposcan-code-scanning"
+        rm -rf "${results}" "${upload_dir}"
+        mkdir -p "${sarif_dir}" "${log_dir}" "${upload_dir}"
         echo "results-path=${results}" >> "${GITHUB_OUTPUT}"
 
         order=(secrets sast iac workflow sca sbom)
@@ -178,12 +179,17 @@ runs:
             continue
           fi
 
-          # Count unsuppressed findings (results where the suppressions array does not
-          # exist, or at least one suppression has a status other than accepted)
-          n=$(jq '[.runs[]?.results[]?
-                   | select(.suppressions | length == 0
-                            or any((.status // "accepted") != "accepted"))]
-                  | length' "${out}")
+          # Unsuppressed findings: results where the suppressions array does not
+          # exist, or at least one suppression has a status other than accepted
+          unsuppressed='select(.suppressions | length == 0
+                               or any((.status // "accepted") != "accepted"))'
+          n=$(jq "[.runs[]?.results[]? | ${unsuppressed}] | length" "${out}")
+
+          # GitHub code scanning ignores SARIF suppressions, so we remove suppressed
+          # results from the copy to be uploaded.
+          jq ".runs[]?.results |= map(${unsuppressed})" "${out}" \
+            > "${upload_dir}/${scan}.sarif"
+
           total=$((total + n))
           if [ "${rc}" = "3" ]; then
             issue_found=1
@@ -209,7 +215,7 @@ runs:
 
         {
           echo "results-path=${results}"
-          echo "sarif-dir=${sarif_dir}"
+          echo "upload-dir=${upload_dir}"
           echo "summary-file=${summary}"
           echo "findings-total=${total}"
           echo "sarif-present=${sarif_present}"
@@ -222,7 +228,7 @@ runs:
       continue-on-error: true
       uses: github/codeql-action/upload-sarif@4c0873ef8656cb3c50b3f42fb63bc1ade0cfa827  # v4
       with:
-        sarif_file: ${{ steps.scan.outputs.sarif-dir }}
+        sarif_file: ${{ steps.scan.outputs.upload-dir }}
         token: ${{ inputs.token }}
 
     # Write results to a pull request comment, on pull_request runs.

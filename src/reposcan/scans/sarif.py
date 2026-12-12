@@ -10,7 +10,7 @@ import logging
 import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 from reposcan.execution.context import ExecutionContext, read_file
 from reposcan.scans.model import ArtifactKind, ToolInvocationRecord
@@ -149,6 +149,12 @@ class SarifResult:
         """
         self.result.setdefault("fingerprints", {})[name] = value
 
+    def suppress(self, kind: Literal["inSource", "external"]) -> None:
+        """Record an accepted suppression of the finding."""
+        self.result.setdefault("suppressions", []).append(
+            {"kind": kind, "status": "accepted"}
+        )
+
     def _physical_location(self) -> dict[str, Any]:
         """The primary location's physicalLocation dict, or an empty one."""
         locations = self.result.get("locations") or []
@@ -222,10 +228,6 @@ class SarifRun:
     def rules(self) -> list[dict[str, Any]]:
         """The run's tool-driver rule objects (rule metadata), or an empty list."""
         return self.run.get("tool", {}).get("driver", {}).get("rules", [])
-
-    def set_results(self, results: list[SarifResult]) -> None:
-        """Replace the run's findings with `results`."""
-        self.run["results"] = [finding.result for finding in results]
 
     def record_provenance(
         self,

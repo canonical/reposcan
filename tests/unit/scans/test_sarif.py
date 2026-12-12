@@ -211,7 +211,7 @@ def test_merged_results_retain_suppressions() -> None:
     suppressed_finding = sarif.SarifResult.build(
         "R", "k", "/r/app.py", 1, "poutine", "/r"
     )
-    suppressed_finding.result["suppressions"] = [{"kind": "inSource"}]
+    suppressed_finding.suppress("inSource")
     first = sarif.SarifRun.from_results("zizmor", "1.0", [open_finding])
     second = sarif.SarifRun.from_results("poutine", "1.0", [suppressed_finding])
 
@@ -237,7 +237,7 @@ def test_document_hides_suppressed_findings_by_default() -> None:
     """results(), count(), and rows() skip suppressed findings by default."""
     shown = sarif.SarifResult.build("SHOWN", "m", "app.py", 1, "tool", "")
     hidden = sarif.SarifResult.build("HIDDEN", "m", "app.py", 2, "tool", "")
-    hidden.result["suppressions"] = [{"kind": "inSource"}]
+    hidden.suppress("inSource")
     doc = sarif.SarifDocument.from_runs(
         [sarif.SarifRun.from_results("tool", "1.0", [shown, hidden])]
     )

@@ -17,6 +17,8 @@
 - The default published image points at a newer build.
 - Database schema versions are now `major.minor`. Existing databases read as
   version 1.0.
+- Findings suppressed with `.reposcan-ignore` are annotated as suppressed and
+  retained in SARIF and database output. Previously, they were dropped.
 
 ### Fixed
 
@@ -27,8 +29,8 @@
 - The Trivy SBOM invocation now overrides `scanners`, so an in-repo `trivy.yaml`
   cannot toggle vulnerability scans during a `reposcan sbom` invocation.
 - Suppressed findings (e.g., semgrep findings ignored with `# nosemgrep`) no
-  longer trigger `--fail-on`, appear in tables, or count toward the GitHub
-  Action's summary.
+  longer trigger `--fail-on`, appear in tables, count toward the GitHub Action's
+  summary, or get uploaded to code scanning.
 
 ## 0.2.0 - 2026-08-28
 
