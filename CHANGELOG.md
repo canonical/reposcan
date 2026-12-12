@@ -6,6 +6,8 @@
 
 - The GitHub Action takes an `artifact-name` input for the results artifact.
 - The secrets scan takes `--all-refs` to scan the commits of every git ref.
+- The database now records the suppression status of each finding (schema
+  version >=1.1)
 
 ### Changed
 
@@ -14,7 +16,7 @@
   to be reported even when that branch's `.reposcan-ignore` suppressed it.
 - The default published image points at a newer build.
 - Database schema versions are now `major.minor`. Existing databases read as
-  version 1.0, which is still current.
+  version 1.0.
 
 ### Fixed
 

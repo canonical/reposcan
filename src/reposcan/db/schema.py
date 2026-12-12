@@ -14,7 +14,7 @@ from pathlib import Path
 
 from reposcan.db.sqlite import SchemaVersion, Session, TableSchema, read_version
 
-SCHEMA_VERSION = SchemaVersion(1, 0)
+SCHEMA_VERSION = SchemaVersion(1, 1)
 
 PROJECT = TableSchema(
     name="project",
@@ -213,6 +213,7 @@ ISSUE_REPORT = TableSchema(
         "line",  # the 1-indexed start line; empty when the report has no line
         "message",  # the human-readable description
         "scanners",  # every tool that reported it, comma-joined
+        "suppressed",  # boolean flag: whether the result is suppressed
         "fingerprints",  # complete fingerprints, as a JSON object
         "partial_fingerprints",  # partial fingerprints, as a JSON object
         "result_json",  # the SARIF result itself, verbatim
@@ -227,6 +228,7 @@ CREATE TABLE IF NOT EXISTS issue_report (
     line                  TEXT NOT NULL DEFAULT '',
     message               TEXT NOT NULL DEFAULT '',
     scanners              TEXT NOT NULL DEFAULT '',
+    suppressed            INTEGER NOT NULL DEFAULT 0,
     fingerprints          TEXT NOT NULL DEFAULT '{}',
     partial_fingerprints  TEXT NOT NULL DEFAULT '{}',
     result_json           TEXT NOT NULL,
@@ -234,7 +236,7 @@ CREATE TABLE IF NOT EXISTS issue_report (
 )
 """,
     insert="""
-INSERT INTO issue_report VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO issue_report VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """,
     select="""
 SELECT result_json
