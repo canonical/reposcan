@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import Any
+from typing import Any, NamedTuple
 
 # How long to wait for a lock before giving up.
 BUSY_TIMEOUT_SECONDS = 30.0
@@ -25,6 +25,30 @@ logger = logging.getLogger(__name__)
 _MAGIC = b"SQLite format 3\x00"
 
 _TABLE_EXISTS = "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
+
+_CREATE_VERSION_TABLE = """
+CREATE TABLE IF NOT EXISTS schema_version (
+    major  INTEGER NOT NULL,
+    minor  INTEGER NOT NULL
+)
+"""
+_SELECT_VERSION = "SELECT major, minor FROM schema_version"
+_DELETE_VERSION = "DELETE FROM schema_version"
+_INSERT_VERSION = "INSERT INTO schema_version (major, minor) VALUES (?, ?)"
+
+# prior to the version table, reposcan worked off user_version; setting it to -1
+# ensures that older builds refuse newer databases that use the version table
+_SET_INVALID_USER_VERSION = "PRAGMA user_version = -1"
+
+
+class SchemaVersion(NamedTuple):
+    """A database's schema version: major for overhauls, minor for small changes."""
+
+    major: int
+    minor: int
+
+    def __str__(self) -> str:
+        return f"{self.major}.{self.minor}"
 
 
 @dataclass(frozen=True)
@@ -87,14 +111,21 @@ def connect(path: str) -> tuple["Session | None", str | None]:
     return Session(connection), None
 
 
-def read_version(path: str) -> int | None:
-    """The database's `PRAGMA user_version`, or None if `path` is not a database."""
+def read_version(path: str) -> SchemaVersion | None:
+    """The database's schema version, or None if `path` is not a database.
+
+    A database without a `schema_version` table is at version (PRAGMA user_version, 0),
+    which makes a new database 0.0.
+    """
     if not Path(path).is_file():
         return None
     connection = sqlite3.connect(path)
     try:
-        (version,) = connection.execute("PRAGMA user_version").fetchone()
-        return int(version)
+        if connection.execute(_TABLE_EXISTS, ("schema_version",)).fetchone():
+            major, minor = connection.execute(_SELECT_VERSION).fetchone()
+            return SchemaVersion(int(major), int(minor))
+        (user_version,) = connection.execute("PRAGMA user_version").fetchone()
+        return SchemaVersion(int(user_version), 0)
     except sqlite3.Error:
         return None
     finally:
@@ -159,11 +190,9 @@ class Session:
         """Every row `statement` selects, binding `params` as its `?` placeholders."""
         return self._connection.execute(statement, tuple(params)).fetchall()
 
-    def version(self) -> int:
-        """The database's `PRAGMA user_version`, which is 0 on a new database."""
-        (version,) = self._connection.execute("PRAGMA user_version").fetchone()
-        return int(version)
-
-    def set_version(self, version: int) -> None:
-        """Stamp the database's `PRAGMA user_version`."""
-        self._connection.execute(f"PRAGMA user_version = {int(version)}")
+    def set_version(self, version: SchemaVersion) -> None:
+        """Set the database's schema version."""
+        self._connection.execute(_CREATE_VERSION_TABLE)
+        self._connection.execute(_DELETE_VERSION)
+        self._connection.execute(_INSERT_VERSION, version)
+        self._connection.execute(_SET_INVALID_USER_VERSION)

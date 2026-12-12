@@ -10,6 +10,7 @@ import tempfile
 import pytest
 
 from reposcan.db.sqlite import (
+    SchemaVersion,
     Table,
     TableSchema,
     connect,
@@ -106,9 +107,8 @@ def test_the_schema_version_round_trips_and_is_absent_for_a_non_database() -> No
         session, _ = connect(path)
         assert session is not None
         with session:
-            assert session.version() == 0  # a new database starts at zero
-            session.set_version(3)
-        assert read_version(path) == 3
+            session.set_version(SchemaVersion(3, 1))
+        assert read_version(path) == SchemaVersion(3, 1)
 
         assert read_version(os.path.join(directory, "missing.db")) is None
 

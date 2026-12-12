@@ -85,8 +85,9 @@ Common options:
   `.reposcan-ignore`). See
   [ignore false positives](../how-to/ignore-findings.md).
 - `--no-ignore-file`: do not read any reposcan ignorefile.
-- `--fail-on <error|warning|note|none>`: exit non-zero only for a finding at or
-  above this level (default `note`, so any finding fails); `none` never fails.
+- `--fail-on <error|warning|note|none>`: exit non-zero for an unsuppressed
+  finding at or above this level. Defaults to `note`, so any finding causes a
+  failure; set to `none` to never fail.
 - `--include-dev-dependencies`: for `sca` only, resolve development
   dependencies.
 - `--allow-code-execution`: for `sca` only, let dependency resolution build

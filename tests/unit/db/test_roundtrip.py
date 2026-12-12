@@ -44,6 +44,7 @@ def _findings_scan() -> ScanRecord:
         "R1", "insecure hash function", "a.py", 3, "semgrep", "", "error"
     )
     result.result["partialFingerprints"] = {"primaryLocationLineHash": "deadbeef"}
+    result.suppress("inSource")
     run = sarif.SarifRun.from_results("semgrep", "1.0", [result])
     run.set_automation_id("reposcan/sast/")
     invocations = [
@@ -123,7 +124,7 @@ def test_reports_land_in_queryable_tables_alongside_their_raw_json() -> None:
         write.analysis(path, _with(_analysis(), _findings_scan(), _sbom_scan()))
         findings = _query(
             path,
-            "SELECT i.rule, r.level, r.uri, r.line, r.message, "
+            "SELECT i.rule, r.level, r.uri, r.line, r.message, r.suppressed, "
             "json_extract(r.partial_fingerprints, '$.primaryLocationLineHash') "
             "FROM issue_report r JOIN issue i ON i.issue_id = r.issue_id",
         )
@@ -133,7 +134,7 @@ def test_reports_land_in_queryable_tables_alongside_their_raw_json() -> None:
         )
         invocations = _query(path, "SELECT tool, exit_code, successful FROM invocation")
     assert findings == [
-        ("R1", "error", "a.py", "3", "insecure hash function", "deadbeef")
+        ("R1", "error", "a.py", "3", "insecure hash function", 1, "deadbeef")
     ]
     assert components == [("flask", "3.0.0", "library")]
     assert invocations == [("semgrep", 0, 1)]
@@ -219,7 +220,7 @@ def test_a_database_of_another_schema_version_is_refused_not_misread() -> None:
         connection.close()
         failure = write.analysis(path, _with(_analysis(), _findings_scan()))
         assert isinstance(failure, Failure)
-        assert "version 99" in failure.reason
+        assert "version 99.0" in failure.reason
         assert read.artifacts(path) == []
         assert read.analyses(path) == []
         assert read.projects(path) == []
