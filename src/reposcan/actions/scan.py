@@ -214,11 +214,10 @@ class ScanCommand(Action):
                 runs.append(run)
                 analysis.add(name, run, started_at=scan_started)
 
-            # Filter the runs before anything is built from them, so a suppressed
-            # finding reaches neither the report nor the database.
-            removed = ignore.apply(runs, ignore_rules, path)
-            if removed:
-                logger.info("ignored %d finding(s) via %s", removed, ignore_path)
+            # Suppress ignored findings before recording the runs
+            num_ignored = ignore.apply(runs, ignore_rules, path)
+            if num_ignored:
+                logger.info("suppressed %d finding(s) via %s", num_ignored, ignore_path)
 
             analysis.close()
 
@@ -246,4 +245,7 @@ class ScanCommand(Action):
                 for finding in report.results()
             )
             logger.info("scan complete: %d finding(s)", report.count())
+            num_suppressed = report.count(include_suppressed=True) - report.count()
+            if num_suppressed:
+                logger.info("%d additional finding(s) were suppressed", num_suppressed)
             return FINDINGS_EXIT_CODE if fails else 0

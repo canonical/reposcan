@@ -8,7 +8,8 @@ import hashlib
 from reposcan.db import schema
 
 SCHEMA_VERSIONS = {
-    1: "d6405205bac473bf1ec53cfad16b3abcf98c257491d9342e256cf984c6641bf0"
+    (1, 0): "d6405205bac473bf1ec53cfad16b3abcf98c257491d9342e256cf984c6641bf0",
+    (1, 1): "d46bf662b9153ebd5d904929ec9070c1a69c6c805f1fb942aaef0b333f5c865a",
 }
 
 

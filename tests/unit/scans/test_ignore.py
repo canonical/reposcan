@@ -98,27 +98,38 @@ def test_field_special_characters_are_literal_not_regex() -> None:
     assert not rule.matches(_finding("pythonXlangXfoo", "a.py", ["semgrep"]))
 
 
-def test_apply_drops_only_the_matching_findings() -> None:
+def test_apply_suppresses_only_the_matching_findings() -> None:
     rules, errors = ignore.parse(
         "trufflehog SentryToken tools/locks/*.txt\n* CKV_AWS_18 **/*.tf\n"
     )
     assert errors == []
     runs = _runs(
-        # dropped: tool, rule, and path all match
+        # suppressed: tool, rule, and path all match
         _result("SentryToken", "tools/locks/checkov.txt", ["trufflehog"]),
-        # kept: same rule and path, but a different tool
+        # open: same rule and path, but a different tool
         _result("SentryToken", "tools/locks/other.txt", ["semgrep"]),
-        # dropped: the `*` tool rule matches any scanner, at any depth
+        # suppressed: the `*` tool rule matches any scanner, at any depth
         _result("CKV_AWS_18", "infra/deep/main.tf", ["checkov"]),
-        # kept: a rule that no entry ignores
+        # open: a rule that no entry ignores
         _result("CKV_AWS_20", "infra/main.tf", ["checkov"]),
+        # open: matched, but a tool's suppression is still under review
+        {
+            **_result("CKV_AWS_18", "infra/other.tf", ["checkov"]),
+            "suppressions": [{"kind": "inSource", "status": "underReview"}],
+        },
     )
-    removed = ignore.apply(runs, rules)
-    assert removed == 2
-    assert [r.rule_id for r in runs[0].results()] == ["SentryToken", "CKV_AWS_20"]
+    num_suppressed = ignore.apply(runs, rules)
+    assert num_suppressed == 2
+    assert [r.rule_id for r in runs[0].results()] == [
+        "SentryToken",
+        "CKV_AWS_20",
+        "CKV_AWS_18",
+    ]
+    first = runs[0].results(include_suppressed=True)[0]
+    assert first.result["suppressions"] == [{"kind": "external", "status": "accepted"}]
 
 
-def test_content_pattern_drops_a_finding_only_when_the_offending_line_matches() -> None:
+def test_content_pattern_suppresses_only_when_the_offending_line_matches() -> None:
     with tempfile.TemporaryDirectory() as root:
         workflows = Path(root) / ".github" / "workflows"
         workflows.mkdir(parents=True)
@@ -135,14 +146,15 @@ def test_content_pattern_drops_a_finding_only_when_the_offending_line_matches() 
             _result("unverified_creator", ".github/workflows/ci.yml", ["poutine"], 2),
             _result("unverified_creator", ".github/workflows/ci.yml", ["poutine"], 3),
         )
-        removed = ignore.apply(runs, rules, root)
-        assert removed == 1  # only the sketchy/ line; actions/checkout is kept
+        num_suppressed = ignore.apply(runs, rules, root)
+        # only the sketchy/ line; actions/checkout stays open
+        assert num_suppressed == 1
         assert [r.line for r in runs[0].results()] == [3]
 
 
-def test_content_pattern_keeps_the_finding_when_the_content_cannot_be_read() -> None:
+def test_content_pattern_never_matches_unreadable_content() -> None:
     # A content-pattern rule fails closed: if the offending content is unreadable
-    # (here, a missing file), the finding is kept rather than silently suppressed.
+    # (here, a missing file), the finding isn't suppressed.
     with tempfile.TemporaryDirectory() as root:
         rules, errors = ignore.parse("* R *.yml anything\n")
         assert errors == []
