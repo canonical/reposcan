@@ -64,7 +64,7 @@ class SastScan(SecurityScan):
             return Failure(reason=f"{tool} did not produce SARIF output")
         # remove semgrep's "not logged in" failure; confuses downstream tools with a
         # "hash" that says "requires login"
-        for finding in run.results():
+        for finding in run.results(include_suppressed=True):
             for field in ("fingerprints", "partialFingerprints"):
                 entries = finding.result.get(field)
                 if not entries:
