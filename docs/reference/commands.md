@@ -129,12 +129,16 @@ appends a second analysis without overwriting.
 ## exec
 
 `reposcan exec -- <command>` runs an arbitrary command in the selected execution
-context. Separate the command from reposcan's own options with `--`. Option:
-`--timeout <SECONDS>` kills the command after that long.
+context. Separate the command from reposcan's own options with `--`. Options:
+
+- `-C`, `--directory <DIR>`: run the command in host directory DIR. Container
+  backends mount it read-only at `/scan/<name of DIR>`.
+- `--timeout <SECONDS>`: kill the command after that long.
 
 ```
 reposcan exec -- trivy --version
 reposcan exec -- semgrep -h
+reposcan exec -C . -- semgrep scan --config auto .
 ```
 
 The scanning tools are symlinked onto `/usr/local/bin` in the tool image, so
