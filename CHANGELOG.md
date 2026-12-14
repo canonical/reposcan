@@ -32,6 +32,9 @@
 - `reposcan` no longer crashes on non-UTF-8 command output.
 - The Trivy SBOM invocation now overrides `scanners`, so an in-repo `trivy.yaml`
   cannot toggle vulnerability scans during a `reposcan sbom` invocation.
+- A scan is now reported as partial, not complete, when an optional tool exits
+  with an accepted code but gives no usable output. `reposcan scan` and
+  `reposcan sbom` log which tools gave nothing usable.
 - Suppressed findings (e.g., semgrep findings ignored with `# nosemgrep`) no
   longer trigger `--fail-on`, appear in tables, count toward the GitHub Action's
   summary, or get uploaded to code scanning.

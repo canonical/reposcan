@@ -244,7 +244,20 @@ class ScanCommand(Action):
                 _FAIL_RANK.get(finding.level, 2) >= threshold
                 for finding in report.results()
             )
-            logger.info("scan complete: %d finding(s)", report.count())
+            skipped = [
+                inv.tool
+                for run in runs
+                for inv in run.tool_invocations
+                if not inv.successful
+            ]
+            if skipped:
+                logger.warning(
+                    "scan partial: %d finding(s); no usable output from %s",
+                    report.count(),
+                    ", ".join(skipped),
+                )
+            else:
+                logger.info("scan complete: %d finding(s)", report.count())
             num_suppressed = report.count(include_suppressed=True) - report.count()
             if num_suppressed:
                 logger.info("%d additional finding(s) were suppressed", num_suppressed)
