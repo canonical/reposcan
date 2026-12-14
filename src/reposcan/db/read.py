@@ -187,7 +187,7 @@ def _session(path: str) -> sqlite.Session | None:
         return None
     if version != schema.SCHEMA_VERSION:
         logger.warning(
-            "%s is a version %d reposcan database; this reposcan reads version %d",
+            "%s is a version %s reposcan database; this reposcan reads version %s",
             path,
             version,
             schema.SCHEMA_VERSION,
