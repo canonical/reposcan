@@ -1,0 +1,20 @@
+- id: reposcan-scan
+  name: reposcan scan
+  description: Run a suite of security scans.
+  entry: reposcan scan
+  args: [all, .]
+  pass_filenames: false
+  always_run: true
+  require_serial: true
+  language: python
+  additional_dependencies: []
+- id: reposcan-sbom
+  name: reposcan sbom
+  description: Build a software bill of materials.
+  entry: reposcan sbom
+  args: [.]
+  pass_filenames: false
+  always_run: true
+  require_serial: true
+  language: python
+  additional_dependencies: []
