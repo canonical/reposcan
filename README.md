@@ -12,6 +12,7 @@ on the local host, though this is discouraged.
 - [Run your first scan](docs/tutorials/first-scan.md).
 - [Scan with GitHub Actions](docs/how-to/scan-with-github-actions.md).
 - [Scan with Launchpad CI](docs/how-to/scan-with-launchpad-ci.md).
+- [Scan with pre-commit](docs/how-to/scan-with-pre-commit.md).
 
 The rest of the documentation is in [`docs/`](docs/index.md).
 
