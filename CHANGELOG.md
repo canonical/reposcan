@@ -7,7 +7,9 @@
 - The GitHub Action takes an `artifact-name` input for the results artifact.
 - The secrets scan takes `--all-refs` to scan the commits of every git ref.
 - The database now records the suppression status of each finding (schema
-  version >=1.1)
+  version >=1.1).
+- `reposcan exec -C <DIR>` runs the command in a host directory (which is
+  mounted read-only when run in a container backend).
 
 ### Changed
 
@@ -19,6 +21,8 @@
   version 1.0.
 - Findings suppressed with `.reposcan-ignore` are annotated as suppressed and
   retained in SARIF and database output. Previously, they were dropped.
+- `reposcan exec` runs as the invoking host user, or as `--uid`. It used to run
+  as root in container backends.
 
 ### Fixed
 
