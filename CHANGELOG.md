@@ -40,6 +40,8 @@
 - Suppressed findings (e.g., semgrep findings ignored with `# nosemgrep`) no
   longer trigger `--fail-on`, appear in tables, count toward the GitHub Action's
   summary, or get uploaded to code scanning.
+- Secret scans handle mirrored repositories with colliding branch and pull refs
+  without dropping either history.
 
 ## 0.2.0 - 2026-08-28
 

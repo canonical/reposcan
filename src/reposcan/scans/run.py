@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from dataclasses import asdict
 from functools import partial
 from typing import TYPE_CHECKING
@@ -16,6 +17,7 @@ from reposcan.scans import cyclonedx, sarif
 from reposcan.scans.gitignore import GitIgnore
 from reposcan.scans.model import ToolInvocation, ToolInvocationRecord
 from reposcan.scans.resolve import resolve_dependencies
+from reposcan.scans.secrets import SecretsScan
 from reposcan.tools.registry import TOOLS
 
 if TYPE_CHECKING:
@@ -138,7 +140,15 @@ def run_scan(
             allow_code_execution=getattr(scan, "allow_code_execution", False),
         )
     ignored = GitIgnore.from_context(ctx, target)
-    outcome = _run_tools(scan, ctx, target, tool_root, ignored, stream=stream)
+    source = (
+        scan.history_target(ctx, target)
+        if isinstance(scan, SecretsScan)
+        else nullcontext(target)
+    )
+    with source as tool_target:
+        if isinstance(tool_target, Failure):
+            return tool_target
+        outcome = _run_tools(scan, ctx, tool_target, tool_root, ignored, stream=stream)
     if isinstance(outcome, Failure):
         return outcome
     outputs, provenance = outcome

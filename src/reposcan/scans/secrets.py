@@ -10,6 +10,9 @@ target -- the git history by default, or the working-tree files in filesystem mo
 
 import hashlib
 import json
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from reposcan.cli_kit import flag, option
@@ -87,6 +90,74 @@ class SecretsScan(SecurityScan):
             case _:
                 raise ValueError("Unexpected execution mode")
         return [ToolInvocation("trufflehog", args)]
+
+    @contextmanager
+    def history_target(
+        self, ctx: ExecutionContext, target: str
+    ) -> Iterator[str | Failure]:
+        """Prepare an isolated mirror only when TruffleHog's refspecs collide."""
+        if self.mode == "filesystem":
+            yield target
+            return
+        refs = ctx.run(
+            ["git", "-C", target, "for-each-ref", "--format=%(refname) %(objectname)"]
+        )
+        if isinstance(refs, Failure) or refs.exit_code != 0:
+            yield target  # auto mode still handles non-Git directories
+            return
+        refmap = dict(line.split(" ", 1) for line in refs.stdout.splitlines() if line)
+        collisions = [
+            ref
+            for ref in refmap
+            if re.fullmatch(r"refs/pull/[0-9]+/(?:head|merge)", ref)
+            and "refs/heads/" + ref.removeprefix("refs/") in refmap
+        ]
+        if not collisions:
+            yield target
+            return
+
+        # TruffleHog combines heads/* and * when cloning a file:// repository.
+        # Move the conflicting GitHub pull refs only in a private local mirror.
+        # Both sets of commits remain reachable, without trusting source git config.
+        namespace = "reposcan-pull"
+        while any(
+            ref == prefix or ref.startswith(prefix + "/")
+            for ref in refmap
+            for prefix in (f"refs/{namespace}", f"refs/heads/{namespace}")
+        ):
+            namespace += "-"
+        temporary = ctx.run(["mktemp", "-d", "/tmp/reposcan-secrets.XXXXXXXX"])
+        if isinstance(temporary, Failure) or temporary.exit_code != 0:
+            yield Failure(reason="could not make a temporary secrets-scan directory")
+            return
+        work = temporary.stdout.strip()
+        if not re.fullmatch(r"/tmp/reposcan-secrets\.[A-Za-z0-9]{8}", work):
+            yield Failure(reason="unexpected temporary secrets-scan path")
+            return
+        mirror = f"{work}/repo.git"
+        try:
+            clone = ctx.run(
+                ["git", "clone", "--mirror", "--no-local", "--", target, mirror]
+            )
+            if isinstance(clone, Failure) or clone.exit_code != 0:
+                yield Failure(reason="could not make a private secrets-scan mirror")
+                return
+            transaction = []
+            for ref in collisions:
+                copy = ref.replace("refs/pull/", f"refs/{namespace}/", 1)
+                transaction.extend(
+                    (f"create {copy} {refmap[ref]}\n", f"delete {ref} {refmap[ref]}\n")
+                )
+            changed = ctx.run(
+                ["git", "-C", mirror, "update-ref", "--stdin"],
+                stdin="".join(transaction),
+            )
+            if isinstance(changed, Failure) or changed.exit_code != 0:
+                yield Failure(reason="could not remap pull refs for the secrets scan")
+                return
+            yield mirror
+        finally:
+            ctx.run(["rm", "-rf", "--", work])
 
     def create_run(self, tool: str, output: ExecResult, target: str) -> sarif.SarifRun:
         """Create a SarifRun from command execution output.

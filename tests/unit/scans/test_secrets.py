@@ -5,11 +5,18 @@
 
 import hashlib
 import json
+import subprocess
+from collections.abc import Sequence
+from pathlib import Path
 from typing import cast
 
+import pytest
+
 from reposcan.execution.context import ExecutionContext
-from reposcan.execution.process import ExecResult
+from reposcan.execution.local import LocalContext
+from reposcan.execution.process import ExecResult, Failure
 from reposcan.scans import sarif
+from reposcan.scans.run import run_scan
 from reposcan.scans.secrets import SecretsScan
 
 _HEAD = "0123456789abcdef0123456789abcdef01234567"
@@ -164,3 +171,89 @@ def test_merge_runs_combines_findings_across_tool_runs() -> None:
     ]
     merged = sarif.merge_runs(runs)
     assert len(merged.results()) == 2  # one from each run
+
+
+@pytest.mark.parametrize("scanner_fails", [False, True])
+def test_history_scan_preserves_both_colliding_refs(
+    tmp_path: Path, scanner_fails: bool
+) -> None:
+    repo = tmp_path / "source"
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-C", str(repo), *args], text=True
+        ).strip()
+
+    repo.mkdir()
+    git("init", "--initial-branch=main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    (repo / "fixture.txt").write_text("benign fixture\n", encoding="utf-8")
+    git("add", "fixture.txt")
+    git("commit", "-m", "branch tip")
+    branch = git("rev-parse", "HEAD")
+    git("branch", "pull/94/head")
+    git("commit", "--allow-empty", "-m", "pull tip")
+    pull = git("rev-parse", "HEAD")
+    git("update-ref", "refs/pull/94/head", pull)
+    git("reset", "--hard", branch)
+    # Force selection of a different temporary namespace.
+    git("update-ref", "refs/heads/reposcan-pull/other", branch)
+
+    class ScanContext(LocalContext):
+        def run(self, command: Sequence[str], **kwargs: object) -> ExecResult | Failure:
+            if Path(command[0]).name != "trufflehog":
+                return super().run(command, **kwargs)  # type: ignore[arg-type]
+            assert "--trust-local-git-config" not in command
+            assert "--branch" not in command
+            self.mirror = Path(command[2].removeprefix("file://"))
+            assert self.mirror != repo
+            clone = tmp_path / "scan-clone"
+            # Use the same additional fetch refspec as the pinned scanner.
+            result = super().run(
+                [
+                    "git",
+                    "clone",
+                    "-c",
+                    "remote.origin.fetch=+refs/*:refs/remotes/origin/*",
+                    command[2],
+                    str(clone),
+                ]
+            )
+            assert isinstance(result, ExecResult)
+            assert result.exit_code == 0, result.stderr
+            fetched = super().run(
+                ["git", "-C", str(clone), "for-each-ref", "--format=%(objectname)"]
+            )
+            assert isinstance(fetched, ExecResult)
+            assert {branch, pull} <= set(fetched.stdout.splitlines())
+            if scanner_fails:
+                return ExecResult(1, "", "synthetic scanner failure")
+            return ExecResult(
+                0,
+                json.dumps(
+                    {
+                        "DetectorName": "Fixture",
+                        "SourceMetadata": {
+                            "Data": {"Git": {"file": "fixture.txt", "line": 1}}
+                        },
+                    }
+                ),
+                "",
+            )
+
+    ctx = ScanContext()
+    outcome = run_scan(
+        SecretsScan(mode="history", all_refs=True), ctx, str(repo), "/unused"
+    )
+    if scanner_fails:
+        assert isinstance(outcome, Failure)
+        assert "synthetic scanner failure" in outcome.reason
+    else:
+        assert not isinstance(outcome, Failure)
+        (finding,) = outcome.results()
+        assert finding.uri == "fixture.txt"
+        assert finding.result["partialFingerprints"]["primaryLocationLineHash"]
+    assert not ctx.mirror.parent.exists()
+    assert git("rev-parse", "refs/heads/pull/94/head") == branch
+    assert git("rev-parse", "refs/pull/94/head") == pull
