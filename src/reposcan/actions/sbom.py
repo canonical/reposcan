@@ -53,6 +53,9 @@ class SbomCommand(Action):
     include_dev_dependencies: bool = flag(
         help="Resolve development dependencies too (production-only default)."
     )
+    trivy_offline: bool = flag(
+        help="Disable Trivy's remote dependency lookups. The SBOM may be incomplete."
+    )
     allow_code_execution: bool = flag(
         help="Let dependency resolution build source packages, which runs untrusted "
         "repository code (off by default)."
@@ -96,8 +99,14 @@ class SbomCommand(Action):
 
             scan = SbomScan(
                 include_dev_dependencies=self.include_dev_dependencies,
+                trivy_offline=self.trivy_offline,
                 allow_code_execution=self.allow_code_execution,
             )
+            if self.trivy_offline:
+                logger.warning(
+                    "Trivy remote dependency lookups are disabled; "
+                    "the SBOM may be incomplete."
+                )
             artifact = run_sbom_scan(
                 scan,
                 session.context,
@@ -108,6 +117,22 @@ class SbomCommand(Action):
             )
             if isinstance(artifact, Failure):
                 logger.error("sbom failed: %s", artifact.reason)
+                reason = artifact.reason.casefold()
+                if (
+                    not self.trivy_offline
+                    and reason.startswith("trivy failed:")
+                    and "maven" in reason
+                    and (
+                        "http 429" in reason
+                        or "429 too many requests" in reason
+                        or "blocks all subsequent requests from this ip" in reason
+                    )
+                ):
+                    logger.warning(
+                        "After the Maven rate limit clears, retry online for fuller "
+                        "coverage, or retry with --trivy-offline for an SBOM that "
+                        "may be incomplete."
+                    )
                 return 1
 
             analysis.add(scan.name, artifact, started_at=started_at)

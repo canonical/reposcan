@@ -12,6 +12,8 @@
   version >=1.1).
 - `reposcan exec -C <DIR>` runs the command in a host directory (which is
   mounted read-only when run in a container backend).
+- `reposcan sbom --trivy-offline` avoids Trivy's remote dependency lookups and
+  warns that the inventory may be incomplete.
 
 ### Changed
 
