@@ -42,6 +42,61 @@ def test_merge_dedups_by_purl_and_annotates_scanners() -> None:
     assert scanners == ["trivy", "syft"]
 
 
+def test_merge_preserves_cpe_from_later_scanner() -> None:
+    shared = {
+        "type": "library",
+        "name": "widget",
+        "version": "1.0.0",
+        "purl": "pkg:npm/widget@1.0.0",
+    }
+    cpe = "cpe:2.3:a:example:widget:1.0.0:*:*:*:*:*:*:*"
+    trivy_doc = cyclonedx.parse(_cyclonedx([shared]), "trivy")
+    syft_doc = cyclonedx.parse(_cyclonedx([{**shared, "cpe": cpe}]), "syft")
+    assert trivy_doc is not None and syft_doc is not None
+
+    components = cyclonedx.merge([trivy_doc, syft_doc]).components()
+
+    assert len(components) == 1
+    assert components[0].get("cpe") == cpe
+
+
+def test_merge_keeps_first_cpe_when_scanners_disagree() -> None:
+    shared = {"type": "library", "name": "widget", "purl": "pkg:npm/widget@1.0.0"}
+    first_cpe = "cpe:2.3:a:example:widget:1.0.0:*:*:*:*:*:*:*"
+    later_cpe = "cpe:2.3:a:other:widget:1.0.0:*:*:*:*:*:*:*"
+    trivy_doc = cyclonedx.parse(_cyclonedx([{**shared, "cpe": first_cpe}]), "trivy")
+    syft_doc = cyclonedx.parse(_cyclonedx([{**shared, "cpe": later_cpe}]), "syft")
+    assert trivy_doc is not None and syft_doc is not None
+
+    (component,) = cyclonedx.merge([trivy_doc, syft_doc]).components()
+
+    assert component["cpe"] == first_cpe
+
+
+def test_merge_preserves_distinct_properties_from_later_scanner() -> None:
+    shared = {"type": "library", "name": "widget", "purl": "pkg:npm/widget@1.0.0"}
+    common = {"name": "test:ecosystem", "value": "npm"}
+    first_path = {"name": "syft:location:0:path", "value": "package-lock.json"}
+    later_path = {"name": "syft:location:0:path", "value": "example/package-lock.json"}
+    trivy_doc = cyclonedx.parse(
+        _cyclonedx([{**shared, "properties": [common]}]), "trivy"
+    )
+    syft_doc = cyclonedx.parse(
+        _cyclonedx([{**shared, "properties": [common, first_path, later_path]}]), "syft"
+    )
+    assert trivy_doc is not None and syft_doc is not None
+
+    (component,) = cyclonedx.merge([trivy_doc, syft_doc]).components()
+
+    assert component["properties"] == [
+        common,
+        {"name": cyclonedx.SCANNER_PROPERTY, "value": "trivy"},
+        first_path,
+        later_path,
+        {"name": cyclonedx.SCANNER_PROPERTY, "value": "syft"},
+    ]
+
+
 def test_include_dev_dependencies_steers_each_tool() -> None:
     by_tool = {
         i.tool: i

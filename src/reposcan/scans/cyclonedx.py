@@ -293,17 +293,25 @@ def _deserialize_invocation(workflow: dict[str, Any]) -> ToolInvocationRecord:
     )
 
 
-def _merge_scanners(into: dict[str, Any], other: dict[str, Any]) -> None:
-    """Union `other`'s reposcan:scanner properties into `into` (no duplicates)."""
-    for prop in other.get("properties", []):
-        if prop.get("name") == SCANNER_PROPERTY:
-            _record_scanner(into, str(prop.get("value", "")))
+def _merge_component_metadata(into: dict[str, Any], other: dict[str, Any]) -> None:
+    """Fill in a missing CPE and append distinct properties from `other`."""
+    if "cpe" not in into and "cpe" in other:
+        into["cpe"] = other["cpe"]
+
+    incoming = other.get("properties", [])
+    if not incoming:
+        return
+    properties = into.setdefault("properties", [])
+    for prop in incoming:
+        if prop not in properties:
+            properties.append(copy.deepcopy(prop))
 
 
 def merge(documents: Sequence[CycloneDxDocument]) -> CycloneDxDocument:
     """Consolidate one or more normalized CycloneDX SBOMs into one deduped SBOM.
 
     Components with the same package URL (or type/name/version) are deduped.
+    Later records can supply a missing CPE and additional component properties.
 
     Args:
         documents: The normalized CycloneDX artifacts to combine.
@@ -317,7 +325,7 @@ def merge(documents: Sequence[CycloneDxDocument]) -> CycloneDxDocument:
         for component in document.to_dict().get("components", []):
             key = _component_key(component)
             if key in by_key:
-                _merge_scanners(by_key[key], component)
+                _merge_component_metadata(by_key[key], component)
                 continue
             copied = copy.deepcopy(component)
             by_key[key] = copied
