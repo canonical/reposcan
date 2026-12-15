@@ -3,7 +3,7 @@
 `reposcan sbom <path>` builds a CycloneDX software bill of materials for a
 repository, running trivy, syft, and cdxgen and merging their components into
 one de-duplicated inventory. An SBOM is an inventory rather than a pass/fail
-check, so the command always exits `0` when it runs.
+check. The command exits `0` on success or `1` on a scan error.
 
 ```
 reposcan sbom ./repo
@@ -37,3 +37,18 @@ the stdout table, as for `scan`.
   a lockfile is absent. This may run untrusted code, so it is off by default.
 
 See also: [SBOM generation](../explanation/sbom-generation.md).
+
+## Handle Maven rate limits
+
+If Trivy fails while fetching Maven dependencies (HTTP 429), wait for the rate
+limit to clear and retry without changing scan coverage. If you need an inventory
+before then, explicitly disable Trivy's remote dependency lookups:
+
+```
+reposcan sbom ./repo --trivy-offline
+```
+
+This affects only Trivy, not Syft, cdxgen, or dependency resolution outside Trivy.
+Trivy may omit dependencies that require remote metadata. RepoScan warns on
+stderr that the resulting inventory may be incomplete; it never switches to
+offline mode automatically.

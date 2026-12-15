@@ -12,6 +12,7 @@ cdxgen interleaves progress logs on stdout, so stdout is not a reliable channel.
 stays optional: if it fails, trivy + syft still produce the SBOM.
 """
 
+from reposcan.cli_kit import flag
 from reposcan.execution.context import ExecutionContext
 from reposcan.scans.base import DependencyResolvingScan
 from reposcan.scans.model import ToolInvocation
@@ -25,6 +26,8 @@ class SbomScan(DependencyResolvingScan):
 
     name = "sbom"
     help = "Software bill of materials."
+
+    trivy_offline: bool = flag(help="Disable Trivy's remote dependency lookups.")
 
     def invocations(self, ctx: ExecutionContext, target: str) -> list[ToolInvocation]:
         """The trivy, syft, and cdxgen invocations for `target`.
@@ -73,6 +76,8 @@ class SbomScan(DependencyResolvingScan):
             syft_env["SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES"] = "true"
         else:
             cdxgen_args.append("--required-only")
+        if self.trivy_offline:
+            trivy_args.append("--offline-scan")
         trivy_args.append(target)
         cdxgen_args += ["-o", _CDXGEN_OUTPUT, target]
 

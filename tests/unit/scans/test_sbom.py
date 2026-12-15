@@ -213,3 +213,11 @@ def test_formulation_another_producer_wrote_is_left_alone() -> None:
     doc.record_invocations([ToolInvocationRecord(tool="syft", args=[], version="1.0")])
     refs = [entry["bom-ref"] for entry in doc.to_dict()["formulation"]]
     assert refs == ["their-build", "reposcan-scan"]
+
+
+def test_trivy_offline_only_changes_the_trivy_invocation() -> None:
+    online = SbomScan().invocations(_NO_CTX, "/x")
+    offline = SbomScan(trivy_offline=True).invocations(_NO_CTX, "/x")
+    assert "--offline-scan" not in online[0].args
+    assert offline[0].args == [*online[0].args[:-1], "--offline-scan", "/x"]
+    assert offline[1:] == online[1:]
