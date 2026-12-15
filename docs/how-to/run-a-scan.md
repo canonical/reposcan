@@ -28,18 +28,23 @@ reposcan scan all ./repo                     # every scan type
 
 The meta-name `all` expands to every scan type. All findings merge into a single
 SARIF report; duplicate findings are deduped and annotated with each tool that
-reported them. The exit code is `3` if any scan reported something, else `0`.
+reported them.
 
 ## Read the exit code
 
 Security scans use the exit code to report the outcome, so they fit into
 pipelines:
 
-- `0`: the scan ran and found nothing.
-- `3`: the scan ran and reported one or more findings.
+- `0`: no unsuppressed finding met the severity threshold.
+- `3`: at least one unsuppressed finding met the severity threshold.
 - `1`: a scan or tool error.
 - `2`: a usage error (unknown scan, bad path, or an output file that already
   exists).
+
+Set the threshold with `--fail-on note|warning|error|none`. The default is
+`note`. For example, `--fail-on error` still reports warnings but does not exit
+`3` for them. `--fail-on none` prevents findings from causing exit `3`; scan
+and usage errors still return `1` or `2`.
 
 ## Choose the output format
 
@@ -91,5 +96,5 @@ reposcan scan secrets ./repo --mode history --depth 500
 
 ## Related tasks
 
-- Select where the tools run: [choose a backend](choose-a-backend.md).
+- Select where the tools run: [choose a backend](select-a-backend.md).
 - Use a published tool image: [use a published image](use-a-published-image.md).
