@@ -26,6 +26,8 @@
 - `reposcan exec` runs as the invoking host user, or as `--uid`. It used to run
   as root in container backends.
 - `reposcan sbom` now merges the CPE and property bags of CycloneDX components.
+- The GitHub Action prints all scan findings in the job log, so they can be
+  reviewed without downloading the SARIF or enabling `pr-inline`.
 
 ### Fixed
 
