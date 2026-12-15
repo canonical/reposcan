@@ -26,6 +26,8 @@
 - `reposcan exec` runs as the invoking host user, or as `--uid`. It used to run
   as root in container backends.
 - `reposcan sbom` now merges the CPE and property bags of CycloneDX components.
+- The GitHub Action prints all scan findings in the job log, so they can be
+  reviewed without downloading the SARIF or enabling `pr-inline`.
 
 ### Fixed
 
@@ -33,9 +35,6 @@
 - The GitHub Action no longer posts a new PR comment on every run when the
   runner's `gh` is old. It now installs a pinned `gh` 2.69.0.
 - `reposcan` no longer crashes on non-UTF-8 command output.
-- The GitHub Action prints each scan's findings as a table in the job log, so
-  findings from tools that print nothing while they run (such as poutine) are
-  visible without downloading the artifact.
 - The Trivy SBOM invocation now overrides `scanners`, so an in-repo `trivy.yaml`
   cannot toggle vulnerability scans during a `reposcan sbom` invocation.
 - Suppressed findings (e.g., semgrep findings ignored with `# nosemgrep`) no

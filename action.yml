@@ -166,14 +166,14 @@ runs:
           uv run --project "${GITHUB_ACTION_PATH}" reposcan \
             --backend "${INPUT_BACKEND}" --image "${INPUT_IMAGE}" \
             "${args[@]}" 2>&1 | tee "${log_dir}/${scan}.log"
-          rc=${PIPESTATUS[0]}
+          scan_exit_code=${PIPESTATUS[0]}
           echo "::endgroup::"
 
           # reposcan exits 0 (nothing at or above --fail-on), 3 (a finding at or above
           # fail-on), 1 (internal error), or 2 (usage error).
-          if [ "${rc}" != "0" ] && [ "${rc}" != "3" ]; then
-            echo "::error::${scan} scan failed (exit ${rc})"
-            echo "| ${scan} | failed (exit ${rc}) | - |" >> "${summary}"
+          if [ "${scan_exit_code}" != "0" ] && [ "${scan_exit_code}" != "3" ]; then
+            echo "::error::${scan} scan failed (exit ${scan_exit_code})"
+            echo "| ${scan} | failed (exit ${scan_exit_code}) | - |" >> "${summary}"
             error=1
             continue
           fi
@@ -195,27 +195,26 @@ runs:
           jq ".runs[]?.results |= map(${unsuppressed})" "${out}" \
             > "${upload_dir}/${scan}.sarif"
 
-          total=$((total + n))
-          # With -o, the findings go only to the SARIF file, so the log above shows
-          # just what each tool printed while it ran (poutine prints nothing).
           # Render the merged SARIF so every tool's findings show in the job log.
           if [ "${n}" -gt 0 ]; then
             echo "::group::reposcan ${scan} findings (${n})"
-            # Findings quote text from the scanned repo, so stop the runner from
-            # reading workflow commands in it while the table prints.
+            # Prevent the runner from acting on workflow commands while the table prints.
             stop_token="reposcan-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
             echo "::stop-commands::${stop_token}"
-            COLUMNS=200 uv run --project "${GITHUB_ACTION_PATH}" reposcan render "${out}" \
+            COLUMNS=200 uv run --project "${GITHUB_ACTION_PATH}" reposcan render -n "${n}" "${out}" \
               | tee -a "${log_dir}/${scan}.log"
             echo "::${stop_token}::"
             echo "::endgroup::"
           fi
-          if [ "${rc}" = "3" ]; then
+
+          if [ "${scan_exit_code}" = "3" ]; then
             issue_found=1
             echo "| ${scan} | findings | ${n} |" >> "${summary}"
           else
             echo "| ${scan} | ok | ${n} |" >> "${summary}"
           fi
+
+          total=$((total + n))
         done
 
         {
