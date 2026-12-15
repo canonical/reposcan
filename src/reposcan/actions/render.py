@@ -56,6 +56,10 @@ def render(
     if isinstance(failure, Failure):
         logger.error(failure.reason)
         return 1
+    if isinstance(artifact, sarif.SarifDocument):
+        num_suppressed = artifact.count(include_suppressed=True) - artifact.count()
+        if num_suppressed:
+            logger.info("hid %d suppressed finding(s)", num_suppressed)
     return 0
 
 

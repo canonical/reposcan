@@ -6,6 +6,12 @@
 
 - The GitHub Action takes an `artifact-name` input for the results artifact.
 - The secrets scan takes `--all-refs` to scan the commits of every git ref.
+- The GitHub Action takes a `pr-inline` input to post findings as inline PR
+  comments.
+- The database now records the suppression status of each finding (schema
+  version >=1.1).
+- `reposcan exec -C <DIR>` runs the command in a host directory (which is
+  mounted read-only when run in a container backend).
 
 ### Changed
 
@@ -13,6 +19,13 @@
   every git ref. A secret on another branch (potentially one that is ahead) used
   to be reported even when that branch's `.reposcan-ignore` suppressed it.
 - The default published image points at a newer build.
+- Database schema versions are now `major.minor`. Existing databases read as
+  version 1.0.
+- Findings suppressed with `.reposcan-ignore` are annotated as suppressed and
+  retained in SARIF and database output. Previously, they were dropped.
+- `reposcan exec` runs as the invoking host user, or as `--uid`. It used to run
+  as root in container backends.
+- `reposcan sbom` now merges the CPE and property bags of CycloneDX components.
 
 ### Fixed
 
@@ -25,6 +38,9 @@
   visible without downloading the artifact.
 - The Trivy SBOM invocation now overrides `scanners`, so an in-repo `trivy.yaml`
   cannot toggle vulnerability scans during a `reposcan sbom` invocation.
+- Suppressed findings (e.g., semgrep findings ignored with `# nosemgrep`) no
+  longer trigger `--fail-on`, appear in tables, count toward the GitHub Action's
+  summary, or get uploaded to code scanning.
 
 ## 0.2.0 - 2026-08-28
 

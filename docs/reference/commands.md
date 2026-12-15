@@ -85,8 +85,9 @@ Common options:
   `.reposcan-ignore`). See
   [ignore false positives](../how-to/ignore-findings.md).
 - `--no-ignore-file`: do not read any reposcan ignorefile.
-- `--fail-on <error|warning|note|none>`: exit non-zero only for a finding at or
-  above this level (default `note`, so any finding fails); `none` never fails.
+- `--fail-on <error|warning|note|none>`: exit non-zero for an unsuppressed
+  finding at or above this level. Defaults to `note`, so any finding causes a
+  failure; set to `none` to never fail.
 - `--include-dev-dependencies`: for `sca` only, resolve development
   dependencies.
 - `--allow-code-execution`: for `sca` only, let dependency resolution build
@@ -128,12 +129,16 @@ appends a second analysis without overwriting.
 ## exec
 
 `reposcan exec -- <command>` runs an arbitrary command in the selected execution
-context. Separate the command from reposcan's own options with `--`. Option:
-`--timeout <SECONDS>` kills the command after that long.
+context. Separate the command from reposcan's own options with `--`. Options:
+
+- `-C`, `--directory <DIR>`: run the command in host directory DIR. Container
+  backends mount it read-only at `/scan/<name of DIR>`.
+- `--timeout <SECONDS>`: kill the command after that long.
 
 ```
 reposcan exec -- trivy --version
 reposcan exec -- semgrep -h
+reposcan exec -C . -- semgrep scan --config auto .
 ```
 
 The scanning tools are symlinked onto `/usr/local/bin` in the tool image, so

@@ -205,6 +205,48 @@ def test_merge_runs_dedups_unions_scanners_and_carries_invocations() -> None:
     assert tools == ["trivy", "grype"]  # each run's invocations carried
 
 
+def test_merged_results_retain_suppressions() -> None:
+    """The result of merging suppressed and unsuppressed results is suppressed."""
+    open_finding = sarif.SarifResult.build("R", "k", "/r/app.py", 1, "zizmor", "/r")
+    suppressed_finding = sarif.SarifResult.build(
+        "R", "k", "/r/app.py", 1, "poutine", "/r"
+    )
+    suppressed_finding.suppress("inSource")
+    first = sarif.SarifRun.from_results("zizmor", "1.0", [open_finding])
+    second = sarif.SarifRun.from_results("poutine", "1.0", [suppressed_finding])
+
+    (merged,) = sarif.merge_runs([first, second]).results(include_suppressed=True)
+
+    assert merged.suppressed
+
+
+def test_unaccepted_suppressions_override_accepted_suppressions() -> None:
+    """A finding with multiple suppressions is unaccepted if any one is unaccepted."""
+    finding = sarif.SarifResult.build("R", "k", "app.py", 1, "semgrep", "")
+    finding.result["suppressions"] = [{"kind": "inSource"}]
+    assert finding.suppressed
+
+    finding.result["suppressions"] = [
+        {"kind": "inSource"},
+        {"kind": "external", "status": "underReview"},
+    ]
+    assert not finding.suppressed
+
+
+def test_document_hides_suppressed_findings_by_default() -> None:
+    """results(), count(), and rows() skip suppressed findings by default."""
+    shown = sarif.SarifResult.build("SHOWN", "m", "app.py", 1, "tool", "")
+    hidden = sarif.SarifResult.build("HIDDEN", "m", "app.py", 2, "tool", "")
+    hidden.suppress("inSource")
+    doc = sarif.SarifDocument.from_runs(
+        [sarif.SarifRun.from_results("tool", "1.0", [shown, hidden])]
+    )
+
+    assert [finding.rule_id for finding in doc.results()] == ["SHOWN"]
+    assert doc.count() == 1
+    assert doc.count(include_suppressed=True) == 2
+
+
 def test_from_runs_keeps_one_run_per_scan_without_cross_scan_dedup() -> None:
     # from_runs assembles several scans' consolidated runs into a multi-run report: each
     # scan stays its own run (driver, automationDetails, results) -- no dedup across

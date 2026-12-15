@@ -264,6 +264,7 @@ def insert_issue_reports(
                 str(finding.line) if finding.line else "",
                 finding.message,
                 ",".join(finding.scanners),
+                int(finding.suppressed),
                 json.dumps(result.get("fingerprints", {})),
                 json.dumps(result.get("partialFingerprints", {})),
                 json.dumps(result),
