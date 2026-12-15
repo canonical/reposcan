@@ -28,6 +28,7 @@
 - `reposcan sbom` now merges the CPE and property bags of CycloneDX components.
 - The GitHub Action prints all scan findings in the job log, so they can be
   reviewed without downloading the SARIF or enabling `pr-inline`.
+- Fingerprinting reuses recently read source files within a scan.
 
 ### Fixed
 
