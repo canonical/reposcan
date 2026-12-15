@@ -6,7 +6,8 @@
 
 - The GitHub Action takes an `artifact-name` input for the results artifact.
 - The secrets scan takes `--all-refs` to scan the commits of every git ref.
-- The GitHub Action takes a `pr-inline` input to post findings as inline PR comments.
+- The GitHub Action takes a `pr-inline` input to post findings as inline PR
+  comments.
 - The database now records the suppression status of each finding (schema
   version >=1.1).
 - `reposcan exec -C <DIR>` runs the command in a host directory (which is
@@ -24,6 +25,7 @@
   retained in SARIF and database output. Previously, they were dropped.
 - `reposcan exec` runs as the invoking host user, or as `--uid`. It used to run
   as root in container backends.
+- `reposcan sbom` now merges the CPE and property bags of CycloneDX components.
 
 ### Fixed
 
