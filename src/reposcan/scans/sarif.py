@@ -10,6 +10,7 @@ import logging
 import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, ClassVar, Literal
 
 from reposcan.execution.context import ExecutionContext, read_file
@@ -456,6 +457,8 @@ def _normalize_result(
 
 # --- fingerprinting: give each finding a stable partial fingerprint ---
 
+_SOURCE_LINE_CACHE_FILES = 32
+
 
 def add_primarylocationlinehash(
     run: SarifRun, ctx: ExecutionContext, target: str
@@ -474,17 +477,20 @@ def add_primarylocationlinehash(
     1-based position among the identical lines of its file, as `<hash>:<n>`, which is
     the form GitHub's own fingerprinting emits.
     """
+
+    # Keep only recently used files, and never reuse a worktree's lines in
+    # another scan. The target and execution context are fixed for this run.
+    @lru_cache(maxsize=_SOURCE_LINE_CACHE_FILES)
+    def source_lines(uri: str) -> list[str]:
+        content = read_file(ctx, uri, cwd=target)
+        return content.splitlines() if content is not None else []
+
     # Counted per file, so a line repeated in two files still hashes to ":1" in each.
     occurrences: dict[tuple[str, str], int] = {}
     for finding in run.results(include_suppressed=True):
         if "primaryLocationLineHash" in finding.result.get("partialFingerprints", {}):
             continue
-        content = (
-            read_file(ctx, finding.uri, cwd=target)
-            if finding.uri and finding.line > 0
-            else None
-        )
-        lines = content.splitlines() if content is not None else []
+        lines = source_lines(finding.uri) if finding.uri and finding.line > 0 else []
         line = lines[finding.line - 1].strip() if 0 < finding.line <= len(lines) else ""
         if not line:
             logger.warning(

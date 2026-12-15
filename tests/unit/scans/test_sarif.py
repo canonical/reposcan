@@ -161,6 +161,46 @@ def test_identical_lines_in_one_file_get_distinct_fingerprints() -> None:
     assert hashes == [f"{digest}:1", f"{digest}:2"]
 
 
+def test_fingerprinting_caches_recent_files_only_for_the_current_run() -> None:
+    class _Ctx:
+        def __init__(self) -> None:
+            self.reads: list[tuple[str, object]] = []
+            self.content = "first line\nsecond line\n"
+
+        def run(self, command: list[str], **kwargs: object) -> ExecResult:
+            self.reads.append((command[1], kwargs.get("cwd")))
+            return ExecResult(0, self.content, "")
+
+    def make_run(paths: list[str]) -> sarif.SarifRun:
+        return sarif.SarifRun.from_results(
+            "tool",
+            "1",
+            [
+                sarif.SarifResult.build(str(i), "message", path, 1, "tool", "/r")
+                for i, path in enumerate(paths)
+            ],
+        )
+
+    ctx = _Ctx()
+    paths = ["first.py", "second.py", "first.py"]
+    distinct = [f"file{i}.py" for i in range(32)]
+    run = make_run(paths + distinct + ["first.py"])
+    sarif.add_primarylocationlinehash(run, cast(ExecutionContext, ctx), "/r")
+    assert ctx.reads == [
+        (path, "/r") for path in ["first.py", "second.py", *distinct, "first.py"]
+    ]
+
+    ctx.content = "changed line\n"
+    another_run = make_run(["first.py", "first.py"])
+    sarif.add_primarylocationlinehash(another_run, cast(ExecutionContext, ctx), "/r")
+    digest = hashlib.sha256(b"changed line").hexdigest()[:16]
+    assert ctx.reads.count(("first.py", "/r")) == 3
+    assert [
+        finding.result["partialFingerprints"]["primaryLocationLineHash"]
+        for finding in another_run.results()
+    ] == [f"{digest}:1", f"{digest}:2"]
+
+
 def test_add_primarylocationlinehash_skips_when_the_source_is_unreadable() -> None:
     class _Ctx:
         def run(self, command: list[str], **kwargs: object) -> ExecResult:
