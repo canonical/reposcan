@@ -41,3 +41,26 @@ Dependency vulnerabilities, via trivy, grype, and govulncheck. Emits SARIF.
 govulncheck applies only to Go modules and is skipped on other repositories.
 This scan resolves dependencies first and accepts `--allow-code-execution` and
 `--include-dev-dependencies`.
+
+### Check whether govulncheck contributed
+
+`govulncheck` is optional. If it cannot load a Go module, the scan can
+continue with Trivy and Grype. A successful `reposcan scan` exit does not
+mean all three tools ran successfully.
+
+For Go modules that use cgo, check the scan's stderr for `skipping govulncheck`
+or `govulncheck did not run`. Package-loading errors can mean the scan
+environment lacks a C compiler or native build dependencies. These dependencies
+must be available in the backend where the scanner runs, not just on the host.
+See [Use a published image](../how-to/use-a-published-image.md) for container
+image options.
+
+If you saved JSON output, examine the `govulncheck` entry under `runs[].invocations`:
+
+```sh
+jq '.runs[].invocations[]? | select(.properties["reposcan:tool"] == "govulncheck") | {exitCode, executionSuccessful}' report.sarif
+```
+
+An `executionSuccessful` value of `false` means this invocation did not
+succeed; no matching entry means the report has no recorded invocation for
+that tool. Neither should be read as a clean govulncheck result.
