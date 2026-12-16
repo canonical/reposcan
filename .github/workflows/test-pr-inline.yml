@@ -38,41 +38,82 @@ jobs:
       # fake secret on the first added line of a changed file (not action.yml).
       - name: Plant a fake secret on a PR diff line
         id: plant
+        shell: python
         run: |
-          set -euo pipefail
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
 
-          # Find one line in one file that was modified in this PR
-          # As that is where we can plant a fake secret
-          gh api --paginate "repos/${GH_REPO}/pulls/${PR_NUMBER}/files" |
-            jq -s 'add' > "${RUNNER_TEMP}/pr-files.json"
-          file="$(jq -r '[.[] | select(.status != "removed" and .filename != "action.yml"
-            and .additions > 0 and .patch != null)][0].filename // empty' \
-            "${RUNNER_TEMP}/pr-files.json")"
-          if [ -z "${file}" ]; then
-            echo "::notice::no added line outside action.yml to test; skipping"
-            echo "planted=false" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
+          repo = os.environ["GH_REPO"]
+          pr_number = os.environ["PR_NUMBER"]
+          github_output = Path(os.environ["GITHUB_OUTPUT"])
 
-          line="$(jq -r --arg f "${file}" '.[] | select(.filename == $f) | .patch' \
-            "${RUNNER_TEMP}/pr-files.json" | awk '
-              /^@@/  { match($0, /\+[0-9]+/); n = substr($0, RSTART + 1, RLENGTH - 1) + 0; next }
-              /^\\/  { next }
-              /^-/   { next }
-              /^\+/  { if (!found) print n; found = 1; next }
-                     { n++ }')"
+          proc = subprocess.run(
+              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr_number}/files"],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          files = [f for page in json.loads(proc.stdout) for f in page]
+
+          target = next(
+              (
+                  f for f in files
+                  if f.get("status") != "removed"
+                  and f.get("filename") != "action.yml"
+                  and f.get("additions", 0) > 0
+                  and f.get("patch")
+              ),
+              None,
+          )
+          if target is None:
+              print("::notice::no added line outside action.yml to test; skipping")
+              with github_output.open("a", encoding="utf-8") as out:
+                  out.write("planted=false\n")
+              sys.exit(0)
+
+          def first_added_line(patch: str) -> int:
+              line_no = 0
+              for raw in patch.splitlines():
+                  if raw.startswith("@@"):
+                      match = re.search(r"\+(\d+)", raw)
+                      line_no = int(match.group(1))
+                  elif raw.startswith("\\") or raw.startswith("-"):
+                      continue
+                  elif raw.startswith("+"):
+                      return line_no
+                  else:
+                      line_no += 1
+              raise RuntimeError("no added line found in patch")
+
+          filename = target["filename"]
+          line_no = first_added_line(target["patch"])
 
           # Split so scanners don't flag this workflow file itself
-          key_id="AKIA5B7Q2X""LMN3PQRSTU"
-          secret="aBcD1eFgH2iJkL3mNoP4""qRsT5uVwX6yZ7A8bC9dE"
-          sed -i "${line}s|.*|AWS_ACCESS_KEY_ID=${key_id} AWS_SECRET_ACCESS_KEY=${secret}|" "${file}"
-          git -c user.email=test@example.com -c user.name=test commit -qam "plant fake secret"
+          key_id = "AKIA5B7Q2X" + "LMN3PQRSTU"
+          secret = "aBcD1eFgH2iJkL3mNoP4" + "qRsT5uVwX6yZ7A8bC9dE"
+          fake_line = f"AWS_ACCESS_KEY_ID={key_id} AWS_SECRET_ACCESS_KEY={secret}\n"
 
-          {
-            echo "planted=true"
-            echo "file=${file}"
-            echo "line=${line}"
-          } >> "${GITHUB_OUTPUT}"
+          path = Path(filename)
+          lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+          lines[line_no - 1] = fake_line
+          path.write_text("".join(lines), encoding="utf-8")
+
+          subprocess.run(
+              [
+                  "git",
+                  "-c", "user.email=test@example.com",
+                  "-c", "user.name=test",
+                  "commit", "-qam", "plant fake secret",
+              ],
+              check=True,
+          )
+
+          with github_output.open("a", encoding="utf-8") as out:
+              out.write(f"planted=true\nfile={filename}\nline={line_no}\n")
 
       - name: Run the action (first time)
         if: steps.plant.outputs.planted == 'true'
@@ -91,25 +132,44 @@ jobs:
       - name: Check inline comment was posted
         id: check
         if: steps.plant.outputs.planted == 'true'
+        shell: python
         env:
           FILE: ${{ steps.plant.outputs.file }}
           LINE: ${{ steps.plant.outputs.line }}
         run: |
-          set -euo pipefail
-          gh api --paginate "repos/${GH_REPO}/pulls/${PR_NUMBER}/comments" |
-            jq -s 'add // []' > "${RUNNER_TEMP}/comments.json"
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
 
-          count="$(jq --arg f "${FILE}" --argjson l "${LINE}" --arg m "${MARKER}" '
-            [.[] | select(.path == $f and .line == $l
-                          and (.body | startswith($m))
-                          and (.body | contains("level - warning | rule - `AWS`")))]
-            | length' "${RUNNER_TEMP}/comments.json")"
+          repo = os.environ["GH_REPO"]
+          pr_number = os.environ["PR_NUMBER"]
+          marker = os.environ["MARKER"]
+          target_file = os.environ["FILE"]
+          target_line = int(os.environ["LINE"])
 
-          if [ "${count}" = "0" ]; then
-            echo "::error::expected inline comment not found at ${FILE}:${LINE}"
-            exit 1
-          fi
-          echo "count=${count}" >> "${GITHUB_OUTPUT}"
+          proc = subprocess.run(
+              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr_number}/comments"],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          comments = [c for page in json.loads(proc.stdout) for c in page]
+
+          matches = [
+              c for c in comments
+              if c.get("path") == target_file
+              and c.get("line") == target_line
+              and (c.get("body") or "").startswith(marker)
+              and "level - warning | rule - `AWS`" in (c.get("body") or "")
+          ]
+          if not matches:
+              print(f"::error::expected inline comment not found at {target_file}:{target_line}")
+              sys.exit(1)
+
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
+              out.write(f"count={len(matches)}\n")
 
       - name: Run the action (second time, to test deduplication)
         if: steps.plant.outputs.planted == 'true'
@@ -127,31 +187,81 @@ jobs:
 
       - name: Check no duplicate comment was posted
         if: steps.plant.outputs.planted == 'true'
+        shell: python
         env:
           FILE: ${{ steps.plant.outputs.file }}
           LINE: ${{ steps.plant.outputs.line }}
           BEFORE: ${{ steps.check.outputs.count }}
         run: |
-          set -euo pipefail
-          after="$(gh api --paginate "repos/${GH_REPO}/pulls/${PR_NUMBER}/comments" |
-            jq -s --arg f "${FILE}" --argjson l "${LINE}" --arg m "${MARKER}" '
-              (add // []) | [.[] | select(.path == $f and .line == $l and (.body | startswith($m)))]
-              | length')"
-          if [ "${after}" != "${BEFORE}" ]; then
-            echo "::error::comments at ${FILE}:${LINE} changed from ${BEFORE} to ${after}"
-            exit 1
-          fi
+          import json
+          import os
+          import subprocess
+          import sys
+
+          repo = os.environ["GH_REPO"]
+          pr_number = os.environ["PR_NUMBER"]
+          marker = os.environ["MARKER"]
+          target_file = os.environ["FILE"]
+          target_line = int(os.environ["LINE"])
+          before = int(os.environ["BEFORE"])
+
+          proc = subprocess.run(
+              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr_number}/comments"],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          comments = [c for page in json.loads(proc.stdout) for c in page]
+
+          after = sum(
+              1 for c in comments
+              if c.get("path") == target_file
+              and c.get("line") == target_line
+              and (c.get("body") or "").startswith(marker)
+          )
+          if after != before:
+              print(
+                  f"::error::comments at {target_file}:{target_line} "
+                  f"changed from {before} to {after}"
+              )
+              sys.exit(1)
 
       - name: Clean up test inline comments
         if: always() && steps.plant.outputs.planted == 'true'
+        shell: python
         env:
           FILE: ${{ steps.plant.outputs.file }}
           LINE: ${{ steps.plant.outputs.line }}
         run: |
-          gh api --paginate "repos/${GH_REPO}/pulls/${PR_NUMBER}/comments" |
-            jq -s -r --arg f "${FILE}" --argjson l "${LINE}" --arg m "${MARKER}" '
-              (add // [])[] | select(.path == $f and .line == $l and (.body | startswith($m))) | .id' |
-          while read -r id; do
-            gh api --method DELETE "repos/${GH_REPO}/pulls/comments/${id}" \
-              || echo "::warning::could not delete comment ${id}"
-          done
+          import json
+          import os
+          import subprocess
+
+          repo = os.environ["GH_REPO"]
+          pr_number = os.environ["PR_NUMBER"]
+          marker = os.environ["MARKER"]
+          target_file = os.environ["FILE"]
+          target_line = int(os.environ["LINE"])
+
+          proc = subprocess.run(
+              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr_number}/comments"],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          if proc.returncode != 0:
+              raise SystemExit(0)
+
+          comments = [c for page in json.loads(proc.stdout) for c in page]
+          for c in comments:
+              if (
+                  c.get("path") == target_file
+                  and c.get("line") == target_line
+                  and (c.get("body") or "").startswith(marker)
+              ):
+                  res = subprocess.run(
+                      ["gh", "api", "--method", "DELETE", f"repos/{repo}/pulls/comments/{c['id']}"],
+                      check=False,
+                  )
+                  if res.returncode != 0:
+                      print(f"::warning::could not delete comment {c['id']}")
