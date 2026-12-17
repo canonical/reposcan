@@ -72,7 +72,7 @@ with `--include-dev-dependencies` (see "Development dependencies").
   `--override-default-catalogers all`.
 - trivy: `trivy fs --format cyclonedx <target>`.
 - cdxgen:
-  `cdxgen --no-install-deps --lifecycle pre-build --no-banner -o <file> <target>`,
+  `cdxgen --no-install-deps --lifecycle pre-build --no-banner --no-fail-on-error -o <file> <target>`,
   with env `CDXGEN_SECURE_MODE=true`.
 
 ## Development dependencies

@@ -67,7 +67,16 @@ class SbomScan(DependencyResolvingScan):
         ]
         # --no-install-deps (and the pre-build lifecycle) keep cdxgen to static
         # manifest/lockfile parsing, so it never runs the repo's setup.py/build backend.
-        cdxgen_args = ["--no-install-deps", "--lifecycle", "pre-build", "--no-banner"]
+        # CDXGEN_SECURE_MODE turns on --fail-on-error by default, which makes cdxgen
+        # exit 1 and write no BOM as soon as one extractor fails (e.g. a Go or Maven
+        # lookup). --no-fail-on-error keeps what the other extractors found.
+        cdxgen_args = [
+            "--no-install-deps",
+            "--lifecycle",
+            "pre-build",
+            "--no-banner",
+            "--no-fail-on-error",
+        ]
         if self.include_dev_dependencies:
             trivy_args.append("--include-dev-deps")
             syft_env["SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES"] = "true"
