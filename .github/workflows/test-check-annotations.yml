@@ -1,0 +1,49 @@
+name: test-check-annotations
+
+# Throwaway experiment: can a check run annotate a line outside the PR's diff?
+# Both steps annotate README.md:3, which this PR doesn't change.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/test-check-annotations.yml
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  annotate:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      # Workflow commands attach annotations to this job's own check run.
+      - name: Annotate with a workflow command
+        run: echo "::warning file=README.md,line=3,title=reposcan test::workflow-command annotation outside the diff"
+
+      # The Checks API creates a separate check run, here with one annotation.
+      - name: Annotate with the Checks API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          jq -n --arg sha "${HEAD_SHA}" '{
+            name: "reposcan annotation test",
+            head_sha: $sha,
+            status: "completed",
+            conclusion: "neutral",
+            output: {
+              title: "reposcan annotation test",
+              summary: "One hard-coded annotation on a line outside the diff.",
+              annotations: [{
+                path: "README.md",
+                start_line: 3,
+                end_line: 3,
+                annotation_level: "warning",
+                title: "reposcan test",
+                message: "Checks API annotation outside the diff"
+              }]
+            }
+          }' | gh api --method POST "repos/${GH_REPO}/check-runs" --input -
