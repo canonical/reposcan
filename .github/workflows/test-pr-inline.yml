@@ -28,6 +28,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       MARKER: "<!-- reposcan-inline -->"
+      REPOSCAN_INLINE_COMMENT_FOOTER: "this is a test comment, refresh page and it will disappear"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -35,7 +36,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
 
       # GitHub only allows inline comments on lines in the PR diff, so plant a
-      # fake secret on the first added line of a changed file (not action.yml).
+      # fake secret on the first added line of a changed file.
       - name: Plant a fake secret on a PR diff line
         id: plant
         shell: python
@@ -43,6 +44,7 @@ jobs:
           import json
           import os
           import re
+          import shutil
           import subprocess
           import sys
           from pathlib import Path
@@ -63,14 +65,14 @@ jobs:
               (
                   f for f in files
                   if f.get("status") != "removed"
-                  and f.get("filename") != "action.yml"
+                  and f.get("filename") == "action.yml"
                   and f.get("additions", 0) > 0
                   and f.get("patch")
               ),
               None,
           )
           if target is None:
-              print("::notice::no added line outside action.yml to test; skipping")
+              print("::notice::no added lines to test; skipping")
               with github_output.open("a", encoding="utf-8") as out:
                   out.write("planted=false\n")
               sys.exit(0)
@@ -92,12 +94,18 @@ jobs:
           filename = target["filename"]
           line_no = first_added_line(target["patch"])
 
+          # Copy the repo so ./action.yml stays untouched
+          scan_target = Path(os.environ["RUNNER_TEMP"]) / "scan-target"
+          if scan_target.exists():
+              shutil.rmtree(scan_target)
+          shutil.copytree(".", scan_target, symlinks=True)
+
           # Split so scanners don't flag this workflow file itself
           key_id = "AKIA5B7Q2X" + "LMN3PQRSTU"
           secret = "aBcD1eFgH2iJkL3mNoP4" + "qRsT5uVwX6yZ7A8bC9dE"
           fake_line = f"AWS_ACCESS_KEY_ID={key_id} AWS_SECRET_ACCESS_KEY={secret}\n"
 
-          path = Path(filename)
+          path = scan_target / filename
           lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
           lines[line_no - 1] = fake_line
           path.write_text("".join(lines), encoding="utf-8")
@@ -109,16 +117,20 @@ jobs:
                   "-c", "user.name=test",
                   "commit", "-qam", "plant fake secret",
               ],
+              cwd=scan_target,  # Commit inside scan_target
               check=True,
           )
 
           with github_output.open("a", encoding="utf-8") as out:
-              out.write(f"planted=true\nfile={filename}\nline={line_no}\n")
+              out.write(
+                f"planted=true\nfile={filename}\nline={line_no}\nscan-path={scan_target}\n"
+              )
 
       - name: Run the action (first time)
         if: steps.plant.outputs.planted == 'true'
         uses: ./
         with:
+          path: ${{ steps.plant.outputs.scan-path }}
           code-scanning: false
           pr-inline: true
           fail-on: none
@@ -175,6 +187,7 @@ jobs:
         if: steps.plant.outputs.planted == 'true'
         uses: ./
         with:
+          path: ${{ steps.plant.outputs.scan-path }}
           code-scanning: false
           pr-inline: true
           fail-on: none
@@ -232,10 +245,18 @@ jobs:
         env:
           FILE: ${{ steps.plant.outputs.file }}
           LINE: ${{ steps.plant.outputs.line }}
+          SCAN_PATH: ${{ steps.plant.outputs.scan-path }}
         run: |
           import json
           import os
+          import shutil
           import subprocess
+          from pathlib import Path
+
+          # Remove the temporary repo copy
+          scan_path = os.environ.get("SCAN_PATH", "")
+          if scan_path and Path(scan_path).exists():
+              shutil.rmtree(scan_path)
 
           repo = os.environ["GH_REPO"]
           pr_number = os.environ["PR_NUMBER"]
@@ -265,3 +286,4 @@ jobs:
                   )
                   if res.returncode != 0:
                       print(f"::warning::could not delete comment {c['id']}")
+        

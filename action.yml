@@ -376,6 +376,7 @@ runs:
         pr_number = os.environ["PR_NUMBER"]
         head_sha = os.environ["HEAD_SHA"]
         sarif_dir = Path(os.environ["SARIF_DIR"])
+        footer = os.environ.get("REPOSCAN_INLINE_COMMENT_FOOTER", "")
 
         def normalize_body(text: str) -> str:
             """ Strips carriage returns (\r, which GitHub's API sometimes inserts) 
@@ -488,6 +489,8 @@ runs:
                         rule_id = result.get("ruleId") or "unknown"
                         message = (result.get("message") or {}).get("text") or ""
                         body = f"{MARKER}\nlevel - {level} | rule - `{rule_id}`\n\n{message}"
+                        if footer:
+                          body = f"{body}\n\n{footer}"
                         yield path, line, body
 
         existing, outdated_ids = load_review_threads()
@@ -583,3 +586,5 @@ runs:
             "'${FAIL_ON}', or a scan error)"
           exit 1
         fi
+
+#let's test if the comment appears here
