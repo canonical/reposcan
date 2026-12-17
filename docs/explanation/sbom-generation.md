@@ -73,9 +73,7 @@ with `--include-dev-dependencies` (see "Development dependencies").
 - trivy: `trivy fs --format cyclonedx <target>`.
 - cdxgen:
   `cdxgen --no-install-deps --lifecycle pre-build --no-banner --no-fail-on-error -o <file> <target>`,
-  with env `CDXGEN_SECURE_MODE=true`. Secure mode turns `--fail-on-error` on by
-  default, which makes cdxgen write no BOM at all when one extractor fails;
-  `--no-fail-on-error` keeps what the other extractors found.
+  with env `CDXGEN_SECURE_MODE=true`.
 
 ## Development dependencies
 
