@@ -247,42 +247,75 @@ runs:
         github.event_name == 'pull_request'
         && (inputs.pr-comment == 'true' || inputs.pr-inline == 'true')
       continue-on-error: true
-      shell: bash
+      shell: python
       run: |
-        set -euo pipefail
+        import hashlib
+        import os
+        import sys
+        import tarfile
+        import urllib.request
+        from pathlib import Path
 
         # Don't depend on the runner's gh; always use this exact version
-        gh_version=2.69.0
+        GH_VERSION = "2.69.0"
         # verify: https://github.com/cli/cli/releases/download/v2.69.0/gh_2.69.0_checksums.txt
-        case "${RUNNER_OS}-${RUNNER_ARCH}" in
-          Linux-X64)
-            arch=amd64
-            sha256=6e3079e1220920eb61b9e8b68093f6e84b6fb0676ac7da3716689421134c7cff ;;
-          Linux-ARM64)
-            arch=arm64
-            sha256=b910b612ad001c2bce19f1cfab6c97af5afb9038abb815bbc667920901281216 ;;
-          *)
-            echo "::warning::cannot install gh ${gh_version} to comment on" \
-              "${RUNNER_OS}-${RUNNER_ARCH}"
-            exit 1 ;;
-        esac
-        name="gh_${gh_version}_linux_${arch}"
-        tarball="${RUNNER_TEMP}/${name}.tar.gz"
-        curl -fsSL -o "${tarball}" \
-          "https://github.com/cli/cli/releases/download/v${gh_version}/${name}.tar.gz"
-        echo "${sha256}  ${tarball}" | sha256sum -c -
-        tar -xzf "${tarball}" -C "${RUNNER_TEMP}"
-        echo "gh-bin=${RUNNER_TEMP}/${name}/bin" >> "${GITHUB_OUTPUT}"
+        PLATFORMS = {
+            ("Linux", "X64"): (
+                "amd64",
+                "6e3079e1220920eb61b9e8b68093f6e84b6fb0676ac7da3716689421134c7cff",
+            ),
+            ("Linux", "ARM64"): (
+                "arm64",
+                "b910b612ad001c2bce19f1cfab6c97af5afb9038abb815bbc667920901281216",
+            ),
+        }
 
+        runner_os = os.environ["RUNNER_OS"]
+        runner_arch = os.environ["RUNNER_ARCH"]
+        platform = PLATFORMS.get((runner_os, runner_arch))
+        if platform is None:
+            print(
+                f"::warning::cannot install gh {GH_VERSION} to comment on "
+                f"{runner_os}-{runner_arch}"
+            )
+            sys.exit(1)
 
-    # Give information about findings as inline PR comments
+        arch, expected_sha256 = platform
+        name = f"gh_{GH_VERSION}_linux_{arch}"
+        runner_temp = Path(os.environ["RUNNER_TEMP"])
+        tarball = runner_temp / f"{name}.tar.gz"
+        url = (
+            f"https://github.com/cli/cli/releases/download/"
+            f"v{GH_VERSION}/{name}.tar.gz"
+        )
+
+        urllib.request.urlretrieve(url, tarball)
+
+        actual_sha256 = hashlib.sha256(tarball.read_bytes()).hexdigest()
+        if actual_sha256 != expected_sha256:
+            print(
+                f"::error::checksum mismatch for {tarball.name}: "
+                f"expected {expected_sha256}, got {actual_sha256}"
+            )
+            sys.exit(1)
+
+        with tarfile.open(tarball, "r:gz") as tf:
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(runner_temp, filter="data")
+            else:
+                tf.extractall(runner_temp)
+
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+            out.write(f"gh-bin={runner_temp / name / 'bin'}\n")
+
+    # Give information about findings as inline/regular PR comments
     - name: Inline PR comments
       if: >-
         inputs.pr-inline == 'true'
         && github.event_name == 'pull_request'
         && steps.scan.outputs.sarif-present == 'true'
       continue-on-error: true
-      shell: bash
+      shell: python
       env:
         GH_BIN: ${{ steps.install-gh.outputs.gh-bin }}
         GH_TOKEN: ${{ inputs.token }}
@@ -291,48 +324,299 @@ runs:
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         SARIF_DIR: ${{ steps.scan.outputs.upload-dir }}
       run: |
-        set -uo pipefail
-        if [ -n "${GH_BIN}" ]; then PATH="${GH_BIN}:${PATH}"; fi
-        marker='<!-- reposcan-inline -->'
+        import json
+        import os
+        import re
+        import subprocess
+        from pathlib import Path
+        from urllib.parse import quote
 
-        # Inline comments already on the PR. Keep the ones this step posted,
-        # as [file, line, text]. Outdated comments have no line number, so
-        # they never match a finding.
-        comments="${RUNNER_TEMP}/reposcan-inline-comments.json"
-        existing="${RUNNER_TEMP}/reposcan-inline-existing.txt"
-        if ! gh api --paginate "repos/${GH_REPO}/pulls/${PR_NUMBER}/comments" |
-          jq -s 'add // []' > "${comments}"; then
-          echo "::warning::could not list existing PR comments; may duplicate"
-          echo "[]" > "${comments}"
-        fi
-        jq -c --arg marker "${marker}" '.[]
-          | select(.body | startswith($marker))
-          | [.path, .line, (.body | gsub("\r"; "") | sub("\\s+$"; ""))]' \
-          "${comments}" > "${existing}"
+        # HTML comment marker to help with deduplication
+        MARKER = "<!-- reposcan-inline -->"
 
-        jq -c --arg marker "${marker}" '.runs[]?.results[]?
-          | {path: .locations[0].physicalLocation.artifactLocation.uri,
-             line: .locations[0].physicalLocation.region.startLine,
-             body: ($marker + "\n" + "level - " + (.level // "unknown") + " | rule - `"
-                    + (.ruleId // "unknown") + "`\n\n" + (.message.text // ""))}
-          | select(.path and .line)' "${SARIF_DIR}"/*.sarif |
-        while read -r finding; do
-          path=$(jq -r .path <<< "${finding}")
-          line=$(jq -r .line <<< "${finding}")
-          body=$(jq -r .body <<< "${finding}")
-          key=$(jq -c '[.path, .line, (.body | gsub("\r"; "") | sub("\\s+$"; ""))]' <<< "${finding}")
+        THREADS_QUERY = """
+        query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+          repository(owner: $owner, name: $name) {
+            pullRequest(number: $number) {
+              reviewThreads(first: 100, after: $endCursor) {
+                pageInfo {
+                  hasNextPage
+                  endCursor
+                }
+                nodes {
+                  id
+                  isResolved
+                  isOutdated
+                  path
+                  line
+                  comments(first: 1) {
+                    nodes {
+                      body
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        """
 
-          # Already commented on this file, line and text: skip it
-          if grep -Fxq -- "${key}" "${existing}"; then
-            continue
-          fi
+        RESOLVE_MUTATION = """
+        mutation($threadId: ID!) {
+          resolveReviewThread(input: { threadId: $threadId }) {
+            thread {
+              isResolved
+            }
+          }
+        }
+        """
 
-          gh api --method POST "repos/${GH_REPO}/pulls/${PR_NUMBER}/comments" \
-            -f body="${body}" -f commit_id="${HEAD_SHA}" -f path="${path}" \
-            -F line="${line}" -f side=RIGHT > /dev/null \
-            || echo "::warning::could not comment on ${path}:${line}"
-          echo "${key}" >> "${existing}"
-        done
+        gh_bin = os.environ.get("GH_BIN", "")
+        gh = str(Path(gh_bin) / "gh") if gh_bin else "gh"
+        repo = os.environ["GH_REPO"]
+        owner, name = repo.split("/", 1)
+        pr_number = os.environ["PR_NUMBER"]
+        head_sha = os.environ["HEAD_SHA"]
+        head_ref = os.environ.get("GITHUB_HEAD_REF") or head_sha
+        server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+        sarif_dir = Path(os.environ["SARIF_DIR"])
+        footer = os.environ.get("REPOSCAN_INLINE_COMMENT_FOOTER", "")
+
+        def normalize_body(text: str) -> str:
+            """ Strips carriage returns (which GitHub's API sometimes inserts) 
+              and trailing whitespace so local findings compare identically 
+              to comments fetched back from GitHub."""
+
+            return text.replace("\r", "").rstrip()
+
+        def parse_paginated_json(text: str) -> list[dict]:
+            """Parse concatenated JSON arrays emitted by `gh api --paginate`."""
+
+            decoder = json.JSONDecoder()
+            items: list[dict] = []
+            idx = 0
+            length = len(text)
+            while idx < length:
+                while idx < length and text[idx].isspace():
+                    idx += 1
+                if idx >= length:
+                    break
+                obj, idx = decoder.raw_decode(text, idx)
+                if isinstance(obj, list):
+                    items.extend(obj)
+                else:
+                    items.append(obj)
+            return items
+
+        def load_pr_diff_lines() -> set[tuple[str, int]]:
+            """Return all (path, line) pairs present on the right side of the PR diff."""
+            proc = subprocess.run(
+                [gh, "api", "--paginate", f"repos/{repo}/pulls/{pr_number}/files"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                print("::warning::could not list PR diff files; posting findings as regular comments")
+                return set()
+
+            try:
+                files = parse_paginated_json(proc.stdout)
+            except json.JSONDecodeError:
+                print("::warning::could not parse PR diff files; posting findings as regular comments")
+                return set()
+
+            diff_lines: set[tuple[str, int]] = set()
+            for f in files:
+                filename = f.get("filename")
+                patch = f.get("patch")
+                if not filename or not patch or f.get("status") == "removed":
+                    continue
+                line_no = 0
+                for raw in patch.splitlines():
+                    if raw.startswith("@@"):
+                        match = re.search(r"\+(\d+)", raw)
+                        if match:
+                            line_no = int(match.group(1))
+                    elif raw.startswith("\\") or raw.startswith("-"):
+                        continue
+                    else:
+                        diff_lines.add((filename, line_no))
+                        line_no += 1
+            return diff_lines
+
+        def load_review_threads() -> tuple[set[tuple[str | None, int | None, str]], list[str]]:
+            """Return (active_comment_keys, outdated_unresolved_thread_ids)."""
+
+            proc = subprocess.run(
+                [
+                    gh, "api", "graphql", "--paginate",
+                    "-f", f"query={THREADS_QUERY}",
+                    "-f", f"owner={owner}",
+                    "-f", f"name={name}",
+                    "-F", f"number={pr_number}",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                print("::warning::could not list existing PR review threads; may duplicate")
+                return set(), []
+
+            try:
+                pages = parse_paginated_json(proc.stdout)
+            except json.JSONDecodeError:
+                print("::warning::could not parse PR review threads; may duplicate")
+                return set(), []
+
+            existing: set[tuple[str | None, int | None, str]] = set()
+            outdated_ids: list[str] = []
+
+            for page in pages:
+                threads = (
+                    page.get("data", {})
+                    .get("repository", {})
+                    .get("pullRequest", {})
+                    .get("reviewThreads", {})
+                    .get("nodes")
+                    or []
+                )
+                for thread in threads:
+                    comments = (thread.get("comments") or {}).get("nodes") or []
+                    body = (comments[0].get("body") or "") if comments else ""
+                    if not body.startswith(MARKER):
+                        continue
+
+                    if thread.get("isOutdated"):
+                        if not thread.get("isResolved") and thread.get("id"):
+                            outdated_ids.append(thread["id"])
+                    else:
+                        existing.add(
+                            (thread.get("path"), thread.get("line"), normalize_body(body))
+                        )
+
+            return existing, outdated_ids
+        
+        def load_regular_comments() -> set[str]:
+            """Return normalized bodies of existing regular PR comments with our marker."""
+            proc = subprocess.run(
+                [gh, "api", "--paginate", f"repos/{repo}/issues/{pr_number}/comments"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                print("::warning::could not list existing regular PR comments; may duplicate")
+                return set()
+
+            try:
+                comments = parse_paginated_json(proc.stdout)
+            except json.JSONDecodeError:
+                print("::warning::could not parse regular PR comments; may duplicate")
+                return set()
+
+            return {
+                normalize_body(c["body"])
+                for c in comments
+                if (c.get("body") or "").startswith(MARKER)
+            }
+
+        def resolve_thread(thread_id: str) -> None:
+            proc = subprocess.run(
+                [
+                    gh, "api", "graphql",
+                    "-f", f"query={RESOLVE_MUTATION}",
+                    "-f", f"threadId={thread_id}",
+                ],
+                stdout=subprocess.DEVNULL,
+                check=False,
+            )
+            if proc.returncode != 0:
+                print(f"::warning::could not resolve outdated thread {thread_id}")
+
+        def iter_findings(directory: Path):
+            """ Generator that loops over every *.sarif file in SARIF_DIR in deterministic sorted order.
+              Formats pr-inline comment information."""
+
+            for sarif_file in sorted(directory.glob("*.sarif")):
+                sarif = json.loads(sarif_file.read_text(encoding="utf-8"))
+                for run in sarif.get("runs") or []:
+                    for result in run.get("results") or []:
+                        locations = result.get("locations") or []
+                        phys = (locations[0].get("physicalLocation") or {}) if locations else {}
+                        path = (phys.get("artifactLocation") or {}).get("uri")
+                        line = (phys.get("region") or {}).get("startLine")
+                        if not path or not line:
+                            continue
+
+                        level = result.get("level") or "unknown"
+                        rule_id = result.get("ruleId") or "unknown"
+                        message = (result.get("message") or {}).get("text") or ""
+                        yield path, line, level, rule_id, message
+
+        pr_diff_lines = load_pr_diff_lines()
+        existing_inline, outdated_ids = load_review_threads()
+        existing_regular = load_regular_comments()
+
+        for thread_id in outdated_ids:
+            resolve_thread(thread_id)
+
+        for path, line, level, rule_id, message in iter_findings(sarif_dir):
+            if (path, line) in pr_diff_lines:
+                body = f"{MARKER}\nlevel - {level} | rule - `{rule_id}`\n\n{message}"
+                if footer:
+                    body = f"{body}\n\n{footer}"
+
+                key = (path, line, normalize_body(body))
+                if key in existing_inline:
+                    continue
+
+                proc = subprocess.run(
+                    [
+                        gh, "api", "--method", "POST",
+                        f"repos/{repo}/pulls/{pr_number}/comments",
+                        "-f", f"body={body}",
+                        "-f", f"commit_id={head_sha}",
+                        "-f", f"path={path}",
+                        "-F", f"line={line}",
+                        "-f", "side=RIGHT",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    print(f"::warning::could not comment on {path}:{line}")
+                existing_inline.add(key)
+            else:
+                file_url = (
+                    f"{server_url}/{repo}/blob/"
+                    f"{quote(head_ref, safe='/')}/{quote(path, safe='/')}#L{line}"
+                )
+                body = (
+                    f"{MARKER}\n"
+                    f"[`{path}:{line}`]({file_url}) | level - {level} | rule - `{rule_id}`\n\n"
+                    f"{message}"
+                )
+                if footer:
+                    body = f"{body}\n\n{footer}"
+
+                norm = normalize_body(body)
+                if norm in existing_regular:
+                    continue
+
+                proc = subprocess.run(
+                    [
+                        gh, "api", "--method", "POST",
+                        f"repos/{repo}/issues/{pr_number}/comments",
+                        "-f", f"body={body}",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    print(f"::warning::could not post regular comment for {path}:{line}")
+                existing_regular.add(norm)
     
     # Upload results to the repository's code-scanning pane.
     - name: Upload SARIF to code scanning
