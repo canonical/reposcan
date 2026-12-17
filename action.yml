@@ -308,7 +308,7 @@ runs:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             out.write(f"gh-bin={runner_temp / name / 'bin'}\n")
 
-    # Give information about findings as inline PR comments
+    # Give information about findings as inline/regular PR comments
     - name: Inline PR comments
       if: >-
         inputs.pr-inline == 'true'
@@ -326,8 +326,10 @@ runs:
       run: |
         import json
         import os
+        import re
         import subprocess
         from pathlib import Path
+        from urllib.parse import quote
 
         # HTML comment marker to help with deduplication
         MARKER = "<!-- reposcan-inline -->"
@@ -375,11 +377,13 @@ runs:
         owner, name = repo.split("/", 1)
         pr_number = os.environ["PR_NUMBER"]
         head_sha = os.environ["HEAD_SHA"]
+        head_ref = os.environ.get("GITHUB_HEAD_REF") or head_sha
+        server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
         sarif_dir = Path(os.environ["SARIF_DIR"])
         footer = os.environ.get("REPOSCAN_INLINE_COMMENT_FOOTER", "")
 
         def normalize_body(text: str) -> str:
-            """ Strips carriage returns (\r, which GitHub's API sometimes inserts) 
+            """ Strips carriage returns (which GitHub's API sometimes inserts) 
               and trailing whitespace so local findings compare identically 
               to comments fetched back from GitHub."""
 
@@ -403,6 +407,43 @@ runs:
                 else:
                     items.append(obj)
             return items
+
+        def load_pr_diff_lines() -> set[tuple[str, int]]:
+            """Return all (path, line) pairs present on the right side of the PR diff."""
+            proc = subprocess.run(
+                [gh, "api", "--paginate", f"repos/{repo}/pulls/{pr_number}/files"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                print("::warning::could not list PR diff files; posting findings as regular comments")
+                return set()
+
+            try:
+                files = parse_paginated_json(proc.stdout)
+            except json.JSONDecodeError:
+                print("::warning::could not parse PR diff files; posting findings as regular comments")
+                return set()
+
+            diff_lines: set[tuple[str, int]] = set()
+            for f in files:
+                filename = f.get("filename")
+                patch = f.get("patch")
+                if not filename or not patch or f.get("status") == "removed":
+                    continue
+                line_no = 0
+                for raw in patch.splitlines():
+                    if raw.startswith("@@"):
+                        match = re.search(r"\+(\d+)", raw)
+                        if match:
+                            line_no = int(match.group(1))
+                    elif raw.startswith("\\") or raw.startswith("-"):
+                        continue
+                    else:
+                        diff_lines.add((filename, line_no))
+                        line_no += 1
+            return diff_lines
 
         def load_review_threads() -> tuple[set[tuple[str | None, int | None, str]], list[str]]:
             """Return (active_comment_keys, outdated_unresolved_thread_ids)."""
@@ -456,6 +497,30 @@ runs:
                         )
 
             return existing, outdated_ids
+        
+        def load_regular_comments() -> set[str]:
+            """Return normalized bodies of existing regular PR comments with our marker."""
+            proc = subprocess.run(
+                [gh, "api", "--paginate", f"repos/{repo}/issues/{pr_number}/comments"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                print("::warning::could not list existing regular PR comments; may duplicate")
+                return set()
+
+            try:
+                comments = parse_paginated_json(proc.stdout)
+            except json.JSONDecodeError:
+                print("::warning::could not parse regular PR comments; may duplicate")
+                return set()
+
+            return {
+                normalize_body(c["body"])
+                for c in comments
+                if (c.get("body") or "").startswith(MARKER)
+            }
 
         def resolve_thread(thread_id: str) -> None:
             proc = subprocess.run(
@@ -488,40 +553,70 @@ runs:
                         level = result.get("level") or "unknown"
                         rule_id = result.get("ruleId") or "unknown"
                         message = (result.get("message") or {}).get("text") or ""
-                        body = f"{MARKER}\nlevel - {level} | rule - `{rule_id}`\n\n{message}"
-                        if footer:
-                          body = f"{body}\n\n{footer}"
-                        yield path, line, body
+                        yield path, line, level, rule_id, message
 
-        existing, outdated_ids = load_review_threads()
+        pr_diff_lines = load_pr_diff_lines()
+        existing_inline, outdated_ids = load_review_threads()
+        existing_regular = load_regular_comments()
 
         for thread_id in outdated_ids:
             resolve_thread(thread_id)
 
-        for path, line, body in iter_findings(sarif_dir):
-            key = (path, line, normalize_body(body))
-            if key in existing:
-                continue
+        for path, line, level, rule_id, message in iter_findings(sarif_dir):
+            if (path, line) in pr_diff_lines:
+                body = f"{MARKER}\nlevel - {level} | rule - `{rule_id}`\n\n{message}"
+                if footer:
+                    body = f"{body}\n\n{footer}"
 
-            proc = subprocess.run(
-                [
-                    gh,
-                    "api",
-                    "--method",
-                    "POST",
-                    f"repos/{repo}/pulls/{pr_number}/comments",
-                    "-f", f"body={body}",
-                    "-f", f"commit_id={head_sha}",
-                    "-f", f"path={path}",
-                    "-F", f"line={line}",
-                    "-f", "side=RIGHT",
-                ],
-                stdout=subprocess.DEVNULL,
-                check=False,
-            )
-            if proc.returncode != 0:
-                print(f"::warning::could not comment on {path}:{line}")
-            existing.add(key)
+                key = (path, line, normalize_body(body))
+                if key in existing_inline:
+                    continue
+
+                proc = subprocess.run(
+                    [
+                        gh, "api", "--method", "POST",
+                        f"repos/{repo}/pulls/{pr_number}/comments",
+                        "-f", f"body={body}",
+                        "-f", f"commit_id={head_sha}",
+                        "-f", f"path={path}",
+                        "-F", f"line={line}",
+                        "-f", "side=RIGHT",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    print(f"::warning::could not comment on {path}:{line}")
+                existing_inline.add(key)
+            else:
+                file_url = (
+                    f"{server_url}/{repo}/blob/"
+                    f"{quote(head_ref, safe='/')}/{quote(path, safe='/')}#L{line}"
+                )
+                body = (
+                    f"{MARKER}\n"
+                    f"[`{path}:{line}`]({file_url}) | level - {level} | rule - `{rule_id}`\n\n"
+                    f"{message}"
+                )
+                if footer:
+                    body = f"{body}\n\n{footer}"
+
+                norm = normalize_body(body)
+                if norm in existing_regular:
+                    continue
+
+                proc = subprocess.run(
+                    [
+                        gh, "api", "--method", "POST",
+                        f"repos/{repo}/issues/{pr_number}/comments",
+                        "-f", f"body={body}",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    print(f"::warning::could not post regular comment for {path}:{line}")
+                existing_regular.add(norm)
     
     # Upload results to the repository's code-scanning pane.
     - name: Upload SARIF to code scanning
@@ -586,5 +681,3 @@ runs:
             "'${FAIL_ON}', or a scan error)"
           exit 1
         fi
-
-#let's test if the comment appears here

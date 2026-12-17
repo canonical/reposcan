@@ -65,7 +65,6 @@ jobs:
               (
                   f for f in files
                   if f.get("status") != "removed"
-                  and f.get("filename") == "action.yml"
                   and f.get("additions", 0) > 0
                   and f.get("patch")
               ),
